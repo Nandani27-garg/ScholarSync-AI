@@ -75,12 +75,22 @@ def main() -> None:
     user_cfg = get_user_config(uid)
     db, vector_store = _get_user_storage(uid)
 
+    runtime_mode = st.session_state.get("runtime_llm_mode", "")
+    runtime_model = st.session_state.get("runtime_local_model") or st.session_state.get("runtime_gemini_model", "")
+    runtime_hf_token = st.session_state.get("runtime_hf_token", None)
+    runtime_hf_model = st.session_state.get("runtime_hf_model", "")
+    runtime_hf_endpoint = st.session_state.get("runtime_hf_endpoint", None)
+    runtime_local_files_only = st.session_state.get("runtime_local_files_only", None)
     runtime_key = st.session_state.get("runtime_gemini_api_key", "")
-    runtime_model = st.session_state.get("runtime_gemini_model", "")
     llm_service = LLMService(
         config=user_cfg,
         runtime_api_key=runtime_key or None,
         runtime_model=runtime_model or None,
+        runtime_mode=runtime_mode or None,
+        runtime_hf_token=runtime_hf_token,
+        runtime_hf_model=runtime_hf_model or None,
+        runtime_hf_endpoint=runtime_hf_endpoint,
+        runtime_local_files_only=runtime_local_files_only,
     )
 
     retriever = SemanticRetriever(embedding_manager=embedding_manager, vector_store=vector_store)
@@ -99,6 +109,7 @@ def main() -> None:
         llm_configured=llm_service.is_configured(),
         tesseract_available=ocr_processor.is_available(),
         current_user=current_user,
+        llm_info=llm_service.get_provider_info(),
     )
     inject_custom_css(theme=theme)
 

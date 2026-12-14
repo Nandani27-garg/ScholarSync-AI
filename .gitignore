@@ -6,9 +6,9 @@ __pycache__/
 .env
 .env.*
 !.env.example
-data/
-uploads/
-chroma_db/
+/data/
+/uploads/
+/chroma_db/
 user_*/
 *.db
 *.sqlite
@@ -18,3 +18,11 @@ user_*/
 *.log
 .DS_Store
 Thumbs.db
+models/*.bin
+models/*.safetensors
+models/**/*.bin
+models/**/*.safetensors
+*.pt
+*.pth
+*.ckpt
+training/checkpoints/

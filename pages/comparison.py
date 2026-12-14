@@ -71,7 +71,7 @@ def render(ctx: dict[str, Any]) -> None:
         if len(selected_docs) < 2:
             st.error("Please select at least 2 papers.")
         elif not llm_service.is_configured():
-            st.error("GEMINI_API_KEY is not configured. Add it in Settings to run comparison.")
+            st.error("LLM backend is not configured. Open Settings to configure Local Model or Cloud Fallback.")
         else:
             engine = ComparisonEngine(llm_service=llm_service)
             with st.spinner("Extracting comparison dimensions across papers..."):

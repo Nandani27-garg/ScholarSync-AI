@@ -1,4 +1,4 @@
-"""Sentence Transformer embedding manager with consistent dimensionality."""
+"""Sentence Transformer embedding manager with local offline caching support."""
 
 from __future__ import annotations
 
@@ -9,24 +9,44 @@ from config import get_config
 
 logger = logging.getLogger(__name__)
 
-_MODEL_CACHE: dict[str, object] = {}
+_MODEL_CACHE: dict[tuple[str, bool], object] = {}
 
 
 class EmbeddingManager:
-    """Generates normalized semantic embeddings using Sentence Transformers."""
+    """Generates normalized semantic embeddings using locally cached Sentence Transformers."""
 
-    def __init__(self, model_name: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        model_name: Optional[str] = None,
+        local_files_only: Optional[bool] = None,
+    ) -> None:
         cfg = get_config()
         self.model_name = (model_name or cfg.embedding_model).strip()
+        self.local_files_only = cfg.local_files_only if local_files_only is None else bool(local_files_only)
         self._dimension: Optional[int] = None
 
     def _get_model(self):
-        if self.model_name not in _MODEL_CACHE:
+        cache_key = (self.model_name, self.local_files_only)
+        if cache_key not in _MODEL_CACHE:
             from sentence_transformers import SentenceTransformer
 
-            logger.info("Loading SentenceTransformer model '%s'", self.model_name)
-            _MODEL_CACHE[self.model_name] = SentenceTransformer(self.model_name)
-        return _MODEL_CACHE[self.model_name]
+            logger.info(
+                "Loading SentenceTransformer model '%s' (local_files_only=%s)",
+                self.model_name,
+                self.local_files_only,
+            )
+            try:
+                _MODEL_CACHE[cache_key] = SentenceTransformer(
+                    self.model_name,
+                    local_files_only=self.local_files_only,
+                )
+            except Exception:
+                # If offline cache flag wasn't cached under that key yet, retry strictly with local_files_only=True
+                if not self.local_files_only:
+                    _MODEL_CACHE[cache_key] = SentenceTransformer(self.model_name, local_files_only=True)
+                else:
+                    raise
+        return _MODEL_CACHE[cache_key]
 
     @property
     def dimension(self) -> int:

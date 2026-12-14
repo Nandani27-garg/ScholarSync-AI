@@ -44,7 +44,7 @@ def render(ctx: dict[str, Any]) -> None:
 
     if st.button("Generate Grounded Paper Summary", type="primary"):
         if not llm_service.is_configured():
-            st.error("GEMINI_API_KEY is not configured. Add it in Settings to run AI summarization.")
+            st.error("LLM backend is not configured. Open Settings to configure Local Model or Cloud Fallback.")
         else:
             with st.spinner("Analyzing sections and generating summary..."):
                 result = summarizer.summarize(

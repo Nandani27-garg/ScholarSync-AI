@@ -122,7 +122,7 @@ def render(ctx: dict[str, Any]) -> None:
                 cached = st.session_state.get(f"summary_res_{doc['id']}")
                 if not cached or not cached.success:
                     if not llm_service.is_configured():
-                        st.error("GEMINI_API_KEY is required to generate a new summary.")
+                        st.error("LLM backend is not configured. Open Settings to enable Local LoRA or Cloud Fallback.")
                         return
                     with st.spinner("Generating grounded summary..."):
                         cached = PaperSummarizer(llm_service).summarize(
@@ -146,7 +146,7 @@ def render(ctx: dict[str, Any]) -> None:
             if st.button("Generate Literature Review Draft", type="primary"):
                 sel_docs = [doc_map[lbl] for lbl in sel_labels]
                 if not llm_service.is_configured():
-                    st.error("GEMINI_API_KEY is required to generate a literature review draft.")
+                    st.error("LLM backend is not configured. Open Settings to enable Local LoRA or Cloud Fallback.")
                 else:
                     with st.spinner("Drafting grounded literature review..."):
                         rep, err = report_service.generate_literature_review_draft(
@@ -170,7 +170,7 @@ def render(ctx: dict[str, Any]) -> None:
                 if len(sel_docs) < 2:
                     st.error("Select at least 2 papers.")
                 elif not llm_service.is_configured():
-                    st.error("GEMINI_API_KEY is required to run comparison.")
+                    st.error("LLM backend is not configured. Open Settings to enable Local LoRA or Cloud Fallback.")
                 else:
                     with st.spinner("Comparing papers..."):
                         comp = ComparisonEngine(llm_service).compare(sel_docs)
@@ -195,7 +195,7 @@ def render(ctx: dict[str, Any]) -> None:
                 if not sel_docs:
                     st.error("Select at least 1 paper.")
                 elif not llm_service.is_configured():
-                    st.error("GEMINI_API_KEY is required to run gap analysis.")
+                    st.error("LLM backend is not configured. Open Settings to enable Local LoRA or Cloud Fallback.")
                 else:
                     with st.spinner("Analyzing potential research gaps..."):
                         gap = ResearchGapEngine(llm_service).analyze(sel_docs)

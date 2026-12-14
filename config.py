@@ -32,6 +32,40 @@ def _detect_tesseract() -> str:
     return ""
 
 
+def _read_secret_or_env(*keys: str, default: str = "") -> str:
+    """Read configuration value from environment variables or Streamlit st.secrets if present."""
+    for key in keys:
+        val = os.getenv(key, "").strip()
+        if val:
+            return val
+    try:
+        import streamlit as st
+
+        for key in keys:
+            if key in st.secrets:
+                val = str(st.secrets[key]).strip()
+                if val:
+                    return val
+    except Exception:
+        pass
+    return default
+
+
+def _parse_bool_env(key: str, default: bool = False) -> bool:
+    raw = os.getenv(key, "").strip().lower()
+    if not raw:
+        return default
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _resolve_adapter_dir() -> Path:
+    raw = os.getenv("LORA_ADAPTER_DIR", "").strip()
+    if raw:
+        p = Path(raw)
+        return p if p.is_absolute() else (BASE_DIR / p)
+    return BASE_DIR / "models" / "scholarsync-lora-adapter"
+
+
 @dataclass(frozen=True)
 class AppConfig:
     app_name: str = "ScholarSync AI"
@@ -45,11 +79,32 @@ class AppConfig:
     evaluations_dir: Path = BASE_DIR / "data" / "evaluations"
     db_path: Path = BASE_DIR / "data" / "scholarsync.db"
     auth_db_path: Path = BASE_DIR / "data" / "users.db"
+    models_dir: Path = BASE_DIR / "models"
+    training_outputs_dir: Path = BASE_DIR / "training" / "outputs"
 
-    # LLM settings
-    llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "gemini").strip().lower())
+    # Hybrid Local-First Open-Source LLM Settings
+    llm_mode: str = field(default_factory=lambda: _read_secret_or_env("LLM_MODE", default="auto").lower())
+    llm_provider: str = field(default_factory=lambda: _read_secret_or_env("LLM_PROVIDER", default="local").lower())
+    local_llm_model: str = field(
+        default_factory=lambda: _read_secret_or_env("LOCAL_LLM_MODEL", default="Qwen/Qwen2.5-0.5B-Instruct")
+    )
+    lora_adapter_dir: Path = field(default_factory=_resolve_adapter_dir)
+    local_files_only: bool = field(default_factory=lambda: _parse_bool_env("LOCAL_FILES_ONLY", default=False))
+
+    # Cloud Lightweight Fallback (Hugging Face Inference API / Custom Endpoint)
+    hf_token: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN", "HF_API_TOKEN", default="")
+    )
+    hf_inference_model: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_INFERENCE_MODEL", default="Qwen/Qwen2.5-1.5B-Instruct")
+    )
+    hf_inference_endpoint: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_INFERENCE_ENDPOINT", default="")
+    )
+
+    # Optional Legacy Cloud Providers (no longer primary)
     gemini_api_key: str = field(
-        default_factory=lambda: (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+        default_factory=lambda: _read_secret_or_env("GEMINI_API_KEY", "GOOGLE_API_KEY", default="")
     )
     gemini_model: str = field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip())
     gemini_fallback_models: tuple[str, ...] = field(

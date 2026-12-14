@@ -42,7 +42,7 @@ def render(ctx: dict[str, Any]) -> None:
         if not selected_docs:
             st.error("Select at least one paper.")
         elif not llm_service.is_configured():
-            st.error("GEMINI_API_KEY is not configured. Add it in Settings to run gap analysis.")
+            st.error("LLM backend is not configured. Open Settings to configure Local Model or Cloud Fallback.")
         else:
             engine = ResearchGapEngine(llm_service=llm_service)
             with st.spinner("Analyzing methodologies, limitations, and potential gaps..."):

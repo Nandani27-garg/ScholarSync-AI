@@ -83,8 +83,8 @@ def render(ctx: dict[str, Any]) -> None:
 
     if not llm_service.is_configured():
         st.info(
-            "GEMINI_API_KEY is not configured yet. Semantic Search works offline, and you can add "
-            "your Gemini API key in Settings to enable grounded AI responses."
+            "LLM generation is not active in the current mode yet. Semantic Search works offline, and you can "
+            "configure Local Fine-Tuned Mode or Cloud Lightweight Fallback (HF_TOKEN) in Settings."
         )
 
     tab_chat, tab_search = st.tabs(["🤖 RAG Research Chatbot", "🔎 Direct Semantic Search"])

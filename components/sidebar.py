@@ -28,6 +28,7 @@ def render_sidebar(
     llm_configured: bool,
     tesseract_available: bool,
     current_user: Optional[dict[str, Any]] = None,
+    llm_info: Optional[dict[str, str]] = None,
 ) -> tuple[str, Optional[int], str]:
     """
     Render the ScholarSync AI sidebar.
@@ -118,10 +119,25 @@ def render_sidebar(
 
         # System Readiness Indicators
         st.caption("System Status")
+        info = llm_info or {}
+        active_provider = info.get("provider", "")
+        mode_label = info.get("mode", "LLM Provider")
+        model_label = info.get("model", "")
+
         if llm_configured:
-            st.success("LLM Provider: Connected", icon="✅")
+            if active_provider == "local":
+                badge_txt = "Local LoRA Ready" if info.get("adapter_ready") == "yes" else "Local LLM Ready"
+                st.success(badge_txt, icon="🧠")
+                if model_label:
+                    st.caption(f"Model: `{model_label}`")
+            elif active_provider == "cloud":
+                st.success("Cloud Fallback Ready", icon="☁️")
+                if model_label:
+                    st.caption(f"Endpoint: `{model_label}`")
+            else:
+                st.success(f"{mode_label}: Connected", icon="✅")
         else:
-            st.warning("LLM API Key: Not Set (Settings)", icon="⚠️")
+            st.warning("LLM Backend: Setup in Settings", icon="⚠️")
 
         if tesseract_available:
             st.info("OCR Engine: Tesseract ready", icon="🔍")

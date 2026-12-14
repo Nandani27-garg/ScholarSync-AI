@@ -3,13 +3,56 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
 from components.charts import build_latency_chart, build_metrics_bar_chart, build_runs_trend_chart
+from config import get_config
 from core.evaluation_engine import RAGEvaluationEngine
+
+
+def _render_training_metrics_section(outputs_dir: Path) -> None:
+    st.divider()
+    st.subheader("🧪 Local LoRA Fine-Tuning & Loss Curve")
+    metrics_file = outputs_dir / "training_metrics.json"
+    curve_file = outputs_dir / "loss_curve.png"
+
+    if not metrics_file.exists() and not curve_file.exists():
+        st.info(
+            "No local LoRA fine-tuning artifacts found yet. Run `python -m training.train` "
+            "to train the PEFT adapter and generate `training/outputs/loss_curve.png`."
+        )
+        return
+
+    if metrics_file.exists():
+        try:
+            meta = json.loads(metrics_file.read_text(encoding="utf-8"))
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Base Model", str(meta.get("base_model", "N/A")).split("/")[-1])
+            m2.metric("Hardware Mode", str(meta.get("hardware_mode", "N/A")).split("(")[0].strip())
+            init_l = meta.get("initial_train_loss")
+            fin_l = meta.get("final_train_loss")
+            m3.metric(
+                "Final Train Loss",
+                f"{fin_l:.4f}" if isinstance(fin_l, (int, float)) else "N/A",
+                delta=(f"{fin_l - init_l:+.4f}" if isinstance(init_l, (int, float)) and isinstance(fin_l, (int, float)) else None),
+                delta_color="inverse",
+            )
+            ev_l = meta.get("final_eval_loss")
+            m4.metric("Validation Loss", f"{ev_l:.4f}" if isinstance(ev_l, (int, float)) else "N/A")
+            st.caption(
+                f"LoRA Rank `r={meta.get('lora_r')}` | Examples: `{meta.get('train_examples')}` train / "
+                f"`{meta.get('eval_examples')}` val | Steps: `{meta.get('global_steps')}` | "
+                f"Duration: `{meta.get('duration_seconds')}s` | Completed: `{meta.get('completed_at')}`"
+            )
+        except Exception as exc:
+            st.warning(f"Could not parse training_metrics.json: {exc}")
+
+    if curve_file.exists():
+        st.image(str(curve_file), caption="Training & Validation Loss Curve (PEFT LoRA)", use_container_width=True)
 
 
 def render(ctx: dict[str, Any]) -> None:
@@ -18,6 +61,7 @@ def render(ctx: dict[str, Any]) -> None:
     rag_pipeline = ctx["rag_pipeline"]
     llm_service = ctx["llm_service"]
     active_project_id = ctx["active_project_id"]
+    cfg = ctx.get("config") or get_config()
 
     st.header("📊 RAG Evaluation Dashboard")
     st.caption(
@@ -77,6 +121,7 @@ def render(ctx: dict[str, Any]) -> None:
 
     datasets = db.list_evaluation_datasets()
     if not datasets:
+        _render_training_metrics_section(cfg.training_outputs_dir)
         return
 
     ds_map = {f"#{d['id']} — {d['name']} ({len(d['items'])} items)": d for d in datasets}
@@ -214,3 +259,5 @@ def render(ctx: dict[str, Any]) -> None:
         if item_rows:
             st.subheader("Per-Question Evaluation Breakdown")
             st.dataframe(pd.DataFrame(item_rows), use_container_width=True, hide_index=True)
+
+    _render_training_metrics_section(cfg.training_outputs_dir)

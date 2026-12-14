@@ -178,7 +178,8 @@ def test_default_gemini_model_and_llm_failure_fallback(tmp_path: Path, sample_re
     cfg = AppConfig()
     assert cfg.gemini_model == "gemini-3.5-flash-lite"
     assert GeminiProvider(api_key="test-key").model == "gemini-3.5-flash-lite"
-    assert LLMService(config=cfg).get_provider_info()["model"] == "gemini-3.5-flash-lite"
+    assert LLMService(config=cfg).get_provider_info()["model"] == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert LLMService(config=cfg, runtime_mode="gemini").get_provider_info()["model"] == "gemini-3.5-flash-lite"
 
     _, db, _, retriever = _setup_indexed_workspace(tmp_path, sample_research_pdfs)
 
