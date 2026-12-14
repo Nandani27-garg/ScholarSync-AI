@@ -96,6 +96,9 @@ class AppConfig:
     hf_token: str = field(
         default_factory=lambda: _read_secret_or_env("HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN", "HF_API_TOKEN", default="")
     )
+    hf_adapter_repo: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_ADAPTER_REPO", default="nandani27/scholarsync-qwen-lora")
+    )
     hf_inference_model: str = field(
         default_factory=lambda: _read_secret_or_env("HF_INFERENCE_MODEL", default="Qwen/Qwen2.5-1.5B-Instruct")
     )

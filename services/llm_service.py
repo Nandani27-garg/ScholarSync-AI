@@ -293,6 +293,7 @@ class HuggingFaceInferenceProvider:
         api_key: str,
         model: str = "Qwen/Qwen2.5-1.5B-Instruct",
         endpoint_url: str = "",
+        adapter_repo: str = "",
         max_retries: int = 3,
         base_delay: float = 1.0,
         timeout_sec: float = 60.0,
@@ -302,6 +303,7 @@ class HuggingFaceInferenceProvider:
         self.api_key = (api_key or "").strip()
         self.model = (model or "Qwen/Qwen2.5-1.5B-Instruct").strip()
         self.endpoint_url = (endpoint_url or "").strip()
+        self.adapter_repo = (adapter_repo or "").strip()
         self.max_retries = max(1, int(max_retries))
         self.base_delay = max(0.0, float(base_delay))
         self.timeout_sec = timeout_sec
@@ -584,6 +586,7 @@ class LLMService:
         runtime_model: Optional[str] = None,
         runtime_mode: Optional[str] = None,
         runtime_hf_token: Optional[str] = None,
+        runtime_hf_adapter_repo: Optional[str] = None,
         runtime_hf_model: Optional[str] = None,
         runtime_hf_endpoint: Optional[str] = None,
         runtime_local_files_only: Optional[bool] = None,
@@ -594,6 +597,7 @@ class LLMService:
         self.runtime_model = runtime_model
         self.runtime_mode = runtime_mode
         self.runtime_hf_token = runtime_hf_token
+        self.runtime_hf_adapter_repo = runtime_hf_adapter_repo
         self.runtime_hf_model = runtime_hf_model
         self.runtime_hf_endpoint = runtime_hf_endpoint
         self.runtime_local_files_only = runtime_local_files_only
@@ -610,6 +614,13 @@ class LLMService:
 
     def _effective_hf_model(self) -> str:
         return (self.runtime_hf_model or self.config.hf_inference_model).strip() or "Qwen/Qwen2.5-1.5B-Instruct"
+
+    def _effective_hf_adapter_repo(self) -> str:
+        if self.runtime_hf_adapter_repo is not None and self.runtime_hf_adapter_repo.strip():
+            return self.runtime_hf_adapter_repo.strip()
+        if (self.config.hf_adapter_repo or "").strip():
+            return self.config.hf_adapter_repo.strip()
+        return _read_secret_or_env("HF_ADAPTER_REPO", default="nandani27/scholarsync-qwen-lora")
 
     def _effective_hf_endpoint(self) -> str:
         return (self.runtime_hf_endpoint if self.runtime_hf_endpoint is not None else self.config.hf_inference_endpoint).strip()
@@ -681,6 +692,7 @@ class LLMService:
             "provider": active,
             "mode": mode_label,
             "model": model_name,
+            "hf_adapter_repo": self._effective_hf_adapter_repo(),
             "adapter_ready": "yes" if adapter_ok else "no",
             "local_cached": "yes" if is_hf_model_cached(self._effective_local_model()) else "no",
             "configured": "yes" if self.is_configured() else "no",
@@ -701,6 +713,7 @@ class LLMService:
                 api_key=self._effective_hf_token(),
                 model=self._effective_hf_model(),
                 endpoint_url=self._effective_hf_endpoint(),
+                adapter_repo=self._effective_hf_adapter_repo(),
                 max_retries=self.config.llm_max_retries,
                 base_delay=self.config.llm_retry_base_delay,
             )

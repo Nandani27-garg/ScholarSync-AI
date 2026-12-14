@@ -24,6 +24,7 @@ _WORKSPACE_SESSION_KEYS = (
     "runtime_local_model",
     "runtime_local_files_only",
     "runtime_hf_token",
+    "runtime_hf_adapter_repo",
     "runtime_hf_model",
     "runtime_hf_endpoint",
     "runtime_gemini_api_key",

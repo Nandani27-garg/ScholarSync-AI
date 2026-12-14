@@ -170,3 +170,39 @@ def test_hf_token_detected_from_env_and_st_secrets(monkeypatch):
     assert svc_secrets.is_configured() is True
     assert svc_secrets._effective_hf_token() == "hf_st_secrets_token"
     assert AppConfig().hf_token == "hf_st_secrets_token"
+
+
+def test_hf_adapter_repo_in_provider_info_and_custom_endpoint():
+    cfg = replace(
+        AppConfig(),
+        llm_mode="cloud",
+        hf_token="hf_dummy_token",
+        hf_adapter_repo="nandani27/scholarsync-qwen-lora",
+        hf_inference_endpoint="https://custom-endpoint.endpoints.huggingface.cloud",
+    )
+    svc = LLMService(config=cfg)
+    info = svc.get_provider_info()
+    assert info["provider"] == "cloud"
+    assert info["hf_adapter_repo"] == "nandani27/scholarsync-qwen-lora"
+    assert info["model"] == "https://custom-endpoint.endpoints.huggingface.cloud"
+
+    seen = {}
+
+    class EndpointClient:
+        def chat_completion(self, messages, max_tokens=512, temperature=0.2):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Endpoint OK"))])
+
+    def factory(model_or_url, token):
+        seen["target"] = model_or_url
+        return EndpointClient()
+
+    prov = HuggingFaceInferenceProvider(
+        api_key="hf_dummy_token",
+        model="Qwen/Qwen2.5-1.5B-Instruct",
+        endpoint_url="https://custom-endpoint.endpoints.huggingface.cloud",
+        adapter_repo="nandani27/scholarsync-qwen-lora",
+        client_factory=factory,
+    )
+    resp = prov.generate("Test")
+    assert resp.success is True
+    assert seen["target"] == "https://custom-endpoint.endpoints.huggingface.cloud"

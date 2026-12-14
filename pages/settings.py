@@ -36,7 +36,13 @@ def render(ctx: dict[str, Any]) -> None:
     s1, s2, s3 = st.columns(3)
     s1.metric("Resolved Execution Mode", info.get("mode", "Unknown"))
     s2.metric("Active Model", (info.get("model") or "N/A").split("/")[-1])
-    s3.metric("Fine-Tuned LoRA Adapter", "Found Locally" if adapter_ok else "Not Found Locally")
+    hf_repo = info.get("hf_adapter_repo") or cfg.hf_adapter_repo
+    s3.metric(
+        "Fine-Tuned LoRA Adapter",
+        "Found Locally" if adapter_ok else f"HF Hub ({hf_repo.split('/')[-1]})",
+    )
+    if hf_repo:
+        st.caption(f"🤗 **Fine-Tuned Adapter Artifact:** [`{hf_repo}`](https://huggingface.co/{hf_repo})")
 
     if low_ram:
         st.info(
@@ -107,6 +113,11 @@ def render(ctx: dict[str, Any]) -> None:
             type="password",
             placeholder="Leave blank to use HF_TOKEN from st.secrets / .env",
         )
+        hf_adapter_repo_input = st.text_input(
+            "Fine-Tuned HF Adapter Repo ID",
+            value=st.session_state.get("runtime_hf_adapter_repo") or cfg.hf_adapter_repo,
+            placeholder="nandani27/scholarsync-qwen-lora",
+        )
         hf_model_input = st.text_input(
             "Cloud Inference Model",
             value=st.session_state.get("runtime_hf_model") or cfg.hf_inference_model,
@@ -145,6 +156,7 @@ def render(ctx: dict[str, Any]) -> None:
                 st.session_state["runtime_hf_token"] = hf_token_input.strip()
             else:
                 st.session_state.pop("runtime_hf_token", None)
+            st.session_state["runtime_hf_adapter_repo"] = hf_adapter_repo_input.strip() or cfg.hf_adapter_repo
             st.session_state["runtime_hf_model"] = hf_model_input.strip() or cfg.hf_inference_model
             st.session_state["runtime_hf_endpoint"] = hf_endpoint_input.strip()
             st.session_state["runtime_gemini_api_key"] = gemini_key_input.strip()
@@ -158,7 +170,8 @@ def render(ctx: dict[str, Any]) -> None:
     d1, d2 = st.columns(2)
     with d1:
         st.markdown(f"**Hardware Acceleration:** `{hw['mode']}` ({hw['device_name']})")
-        st.markdown(f"**LoRA Adapter Path:** `{cfg.lora_adapter_dir}` ({'Ready' if adapter_ok else 'Missing'})")
+        st.markdown(f"**Local LoRA Adapter Path:** `{cfg.lora_adapter_dir}` ({'Ready' if adapter_ok else 'Missing'})")
+        st.markdown(f"**HF Fine-Tuned Adapter Repo:** [`{hf_repo}`](https://huggingface.co/{hf_repo})")
         st.markdown(
             f"**Local Base Model Cached:** `{info.get('model') if info.get('provider') == 'local' else cfg.local_llm_model}` "
             f"({'Cached' if is_hf_model_cached(cfg.local_llm_model) else 'Not downloaded'})"
