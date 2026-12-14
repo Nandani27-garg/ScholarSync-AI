@@ -1,0 +1,144 @@
+{
+  "base_model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "adapter_dir": "C:\\Users\\OM\\Downloads\\scholare_AI\\models\\scholarsync-lora-adapter",
+  "dataset_path": "C:\\Users\\OM\\Downloads\\scholare_AI\\training\\data\\research_qa.jsonl",
+  "total_examples": 20,
+  "train_examples": 16,
+  "eval_examples": 4,
+  "hardware_mode": "CPU-Compatible LoRA (fp32)",
+  "cuda_available": false,
+  "use_qlora": false,
+  "lora_r": 8,
+  "lora_alpha": 16,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj"
+  ],
+  "epochs": 1.0,
+  "global_steps": 8,
+  "initial_train_loss": 3.363814353942871,
+  "final_train_loss": 2.3542990684509277,
+  "final_eval_loss": 3.0485756397247314,
+  "duration_seconds": 644.0,
+  "completed_at": "2026-12-14 19:52:54 UTC",
+  "loss_curve_path": "C:\\Users\\OM\\Downloads\\scholare_AI\\training\\outputs\\loss_curve.png",
+  "log_history": [
+    {
+      "loss": 3.363814353942871,
+      "grad_norm": 3.0983660221099854,
+      "learning_rate": 0.0002,
+      "entropy": 2.0081570744514465,
+      "mean_token_accuracy": 0.495906725525856,
+      "num_tokens": 607.0,
+      "epoch": 0.125,
+      "step": 1
+    },
+    {
+      "loss": 3.411221981048584,
+      "grad_norm": 3.4437966346740723,
+      "learning_rate": 0.000175,
+      "entropy": 2.228169322013855,
+      "mean_token_accuracy": 0.46994437277317047,
+      "num_tokens": 1082.0,
+      "epoch": 0.25,
+      "step": 2
+    },
+    {
+      "loss": 2.64762020111084,
+      "grad_norm": 1.9730349779129028,
+      "learning_rate": 0.00015000000000000001,
+      "entropy": 2.0924996733665466,
+      "mean_token_accuracy": 0.5396523177623749,
+      "num_tokens": 1657.0,
+      "epoch": 0.375,
+      "step": 3
+    },
+    {
+      "loss": 2.713766574859619,
+      "grad_norm": 1.5670920610427856,
+      "learning_rate": 0.000125,
+      "entropy": 1.885252058506012,
+      "mean_token_accuracy": 0.5430809557437897,
+      "num_tokens": 2425.0,
+      "epoch": 0.5,
+      "step": 4
+    },
+    {
+      "loss": 2.2296969890594482,
+      "grad_norm": 1.4459939002990723,
+      "learning_rate": 0.0001,
+      "entropy": 1.8105826377868652,
+      "mean_token_accuracy": 0.5876956433057785,
+      "num_tokens": 2993.0,
+      "epoch": 0.625,
+      "step": 5
+    },
+    {
+      "loss": 2.862851619720459,
+      "grad_norm": 2.0263404846191406,
+      "learning_rate": 7.500000000000001e-05,
+      "entropy": 2.238489508628845,
+      "mean_token_accuracy": 0.5025669783353806,
+      "num_tokens": 3475.0,
+      "epoch": 0.75,
+      "step": 6
+    },
+    {
+      "loss": 2.7458887100219727,
+      "grad_norm": 2.1013197898864746,
+      "learning_rate": 5e-05,
+      "entropy": 2.160414695739746,
+      "mean_token_accuracy": 0.5239039063453674,
+      "num_tokens": 3937.0,
+      "epoch": 0.875,
+      "step": 7
+    },
+    {
+      "loss": 2.3542990684509277,
+      "grad_norm": 1.7726796865463257,
+      "learning_rate": 2.5e-05,
+      "entropy": 1.864789605140686,
+      "mean_token_accuracy": 0.5888888835906982,
+      "num_tokens": 4497.0,
+      "epoch": 1.0,
+      "step": 8
+    },
+    {
+      "eval_loss": 3.0485756397247314,
+      "eval_runtime": 14.8102,
+      "eval_samples_per_second": 0.27,
+      "eval_steps_per_second": 0.27,
+      "eval_entropy": 2.1959101855754852,
+      "eval_mean_token_accuracy": 0.5154388695955276,
+      "eval_num_tokens": 4497.0,
+      "epoch": 1.0,
+      "step": 8
+    },
+    {
+      "train_runtime": 221.4537,
+      "train_samples_per_second": 0.072,
+      "train_steps_per_second": 0.036,
+      "total_flos": 9685983681792.0,
+      "train_loss": 2.79114493727684,
+      "epoch": 1.0,
+      "step": 8
+    },
+    {
+      "eval_loss": 3.0485756397247314,
+      "eval_runtime": 14.6082,
+      "eval_samples_per_second": 0.274,
+      "eval_steps_per_second": 0.274,
+      "eval_entropy": 2.1959101855754852,
+      "eval_mean_token_accuracy": 0.5154388695955276,
+      "eval_num_tokens": 4497.0,
+      "epoch": 1.0,
+      "step": 8
+    },
+    {
+      "step": 8,
+      "eval_loss": 3.0485756397247314
+    }
+  ]
+}
