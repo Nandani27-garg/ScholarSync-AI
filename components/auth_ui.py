@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any
 
 import streamlit as st
@@ -170,6 +169,4 @@ def render_auth_screen(auth_manager: AuthManager) -> None:
             set_authenticated_user(guest_res["user"])
             st.rerun()
 
-        st.caption(
-            f"Note: User profiles are securely hashed with PBKDF2-HMAC-SHA256 in `{html.escape(str(auth_manager.db_path.name))}`."
-        )
+        st.caption("🔒 Encrypted & isolated research workspaces for every user.")
