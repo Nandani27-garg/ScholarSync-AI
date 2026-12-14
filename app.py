@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import streamlit as st
 
+from auth import AuthManager
+from components.auth_ui import logout_user, render_auth_screen
 from components.sidebar import render_sidebar
 from components.styles import inject_custom_css
-from config import get_config
+from config import get_config, get_user_config
 from core.embedding_manager import EmbeddingManager
 from core.ocr_processor import OCRProcessor
 from core.rag_pipeline import RAGPipeline
@@ -38,23 +40,45 @@ st.set_page_config(
 
 
 @st.cache_resource
-def _get_shared_resources():
+def _get_shared_ml_resources():
     cfg = get_config()
-    db = DatabaseManager(cfg.db_path)
     embedding_manager = EmbeddingManager(cfg.embedding_model)
-    vector_store = VectorStore(persist_dir=cfg.chroma_dir, collection_name=cfg.chroma_collection)
     ocr_processor = OCRProcessor()
-    return cfg, db, embedding_manager, vector_store, ocr_processor
+    auth_manager = AuthManager(cfg.auth_db_path)
+    return embedding_manager, ocr_processor, auth_manager
+
+
+@st.cache_resource
+def _get_user_storage(user_id: int):
+    user_cfg = get_user_config(user_id)
+    db = DatabaseManager(user_cfg.db_path)
+    vector_store = VectorStore(
+        persist_dir=user_cfg.chroma_dir,
+        collection_name=user_cfg.chroma_collection,
+    )
+    return db, vector_store
 
 
 def main() -> None:
-    _, db, embedding_manager, vector_store, ocr_processor = _get_shared_resources()
-    cfg = get_config()
+    embedding_manager, ocr_processor, auth_manager = _get_shared_ml_resources()
+
+    user_id = st.session_state.get("user_id")
+    current_user = auth_manager.get_user_by_id(user_id) if user_id is not None else None
+    if current_user is None:
+        if user_id is not None:
+            logout_user()
+        inject_custom_css(theme=st.session_state.get("ui_theme", "dark"))
+        render_auth_screen(auth_manager)
+        return
+
+    uid = int(current_user["user_id"])
+    user_cfg = get_user_config(uid)
+    db, vector_store = _get_user_storage(uid)
 
     runtime_key = st.session_state.get("runtime_gemini_api_key", "")
     runtime_model = st.session_state.get("runtime_gemini_model", "")
     llm_service = LLMService(
-        config=cfg,
+        config=user_cfg,
         runtime_api_key=runtime_key or None,
         runtime_model=runtime_model or None,
     )
@@ -63,7 +87,7 @@ def main() -> None:
     rag_pipeline = RAGPipeline(retriever=retriever, llm_service=llm_service, db=db)
     doc_service = DocumentService(
         db=db,
-        config=cfg,
+        config=user_cfg,
         embedding_manager=embedding_manager,
         vector_store=vector_store,
         llm_service=llm_service,
@@ -74,11 +98,13 @@ def main() -> None:
         db=db,
         llm_configured=llm_service.is_configured(),
         tesseract_available=ocr_processor.is_available(),
+        current_user=current_user,
     )
     inject_custom_css(theme=theme)
 
     ctx = {
-        "config": cfg,
+        "config": user_cfg,
+        "current_user": current_user,
         "db": db,
         "embedding_manager": embedding_manager,
         "vector_store": vector_store,

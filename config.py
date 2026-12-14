@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -44,6 +44,7 @@ class AppConfig:
     exports_dir: Path = BASE_DIR / "data" / "exports"
     evaluations_dir: Path = BASE_DIR / "data" / "evaluations"
     db_path: Path = BASE_DIR / "data" / "scholarsync.db"
+    auth_db_path: Path = BASE_DIR / "data" / "users.db"
 
     # LLM settings
     llm_provider: str = field(default_factory=lambda: os.getenv("LLM_PROVIDER", "gemini").strip().lower())
@@ -89,6 +90,25 @@ class AppConfig:
         ):
             directory.mkdir(parents=True, exist_ok=True)
 
+    def for_user(self, user_id: int) -> "AppConfig":
+        """Return an isolated AppConfig scoped strictly to ``user_<id>`` storage and collection."""
+        uid = int(user_id)
+        if uid < 1:
+            raise ValueError("user_id must be a positive integer.")
+        user_dir = self.data_dir / f"user_{uid}"
+        scoped = replace(
+            self,
+            uploads_dir=user_dir / "uploads",
+            processed_dir=user_dir / "processed",
+            chroma_dir=user_dir / "chroma_db",
+            exports_dir=user_dir / "exports",
+            evaluations_dir=user_dir / "evaluations",
+            db_path=user_dir / "scholarsync.db",
+            chroma_collection=f"scholarsync_user_{uid}",
+        )
+        scoped.ensure_directories()
+        return scoped
+
 
 def get_config() -> AppConfig:
     """Load fresh configuration from environment variables and ensure directories exist."""
@@ -96,6 +116,12 @@ def get_config() -> AppConfig:
     cfg = AppConfig()
     cfg.ensure_directories()
     return cfg
+
+
+def get_user_config(user_id: int, base_config: AppConfig | None = None) -> AppConfig:
+    """Return a user-isolated AppConfig with user_<id> folders and ChromaDB collection."""
+    cfg = base_config or get_config()
+    return cfg.for_user(user_id)
 
 
 LATEX_MATH_INSTRUCTION = (

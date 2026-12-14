@@ -21,6 +21,7 @@ ScholarSync AI is an end-to-end, RAG-powered academic research platform designed
 ---
 
 ## Key Features
+- **Multi-User Authentication & Isolated Workspaces**: SQLite user accounts with PBKDF2-HMAC-SHA256 salted password hashing, Sign In / Create Account tabs, one-click **Continue as Demo Guest**, sidebar profile badge & Logout, and strict per-user isolation (`data/user_<id>/` storage, SQLite DB, and `scholarsync_user_<id>` ChromaDB collections).
 - **Landing Dashboard**: Workspace KPIs, quick cross-workspace search, recent documents, and activity timeline.
 - **Multi-PDF Library & Project Management**: Batch upload, SHA-256 duplicate detection, PDF validation, project organization, reprocessing, and synchronized SQLite + ChromaDB deletion.
 - **PyMuPDF + Tesseract OCR Pipeline**: Page-preserving extraction with automatic OCR fallback for image-only/scanned pages and an extracted-text verification viewer.
@@ -51,6 +52,7 @@ ScholarSync AI is an end-to-end, RAG-powered academic research platform designed
 ```text
 scholare_AI/
 ├── app.py
+├── auth.py
 ├── config.py
 ├── requirements.txt
 ├── .env.example
@@ -98,6 +100,7 @@ scholare_AI/
 │   └── export_service.py
 ├── components/
 │   ├── __init__.py
+│   ├── auth_ui.py
 │   ├── sidebar.py
 │   ├── cards.py
 │   ├── citations.py
@@ -116,6 +119,7 @@ scholare_AI/
 │   ├── test_summarizer_improvements.py
 │   ├── test_generalized_pipeline.py
 │   ├── test_math_pipeline.py
+│   ├── test_auth_isolation.py
 │   └── test_ui_smoke.py
 ├── docs/
 │   ├── architecture.md
@@ -189,4 +193,4 @@ pytest -v
 - **Future Scope**:
   - Add OpenAI and Groq adapters in `services/llm_service.py`.
   - Add dense cross-encoder reranking on top of hybrid BM25 + vector retrieval.
-  - Add multi-user authentication and cloud object/vector storage for commercial SaaS deployment.
+  - Add cloud object storage and OAuth/SSO integration for enterprise SaaS deployment.

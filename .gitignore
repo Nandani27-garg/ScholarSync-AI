@@ -9,6 +9,7 @@ __pycache__/
 data/
 uploads/
 chroma_db/
+user_*/
 *.db
 *.sqlite
 *.sqlite3

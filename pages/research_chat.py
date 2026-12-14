@@ -35,7 +35,7 @@ def render(ctx: dict[str, Any]) -> None:
     retriever = ctx["retriever"]
     llm_service = ctx["llm_service"]
     active_project_id = ctx["active_project_id"]
-    cfg = get_config()
+    cfg = ctx.get("config") or get_config()
 
     st.header("💬 AI Research Chat & Semantic Search")
 

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any, Optional
 
 import streamlit as st
+
+from components.auth_ui import get_user_initials, logout_user
 
 PAGES = [
     ("Dashboard", "🏠 Dashboard"),
@@ -20,7 +23,12 @@ PAGES = [
 ]
 
 
-def render_sidebar(db: Any, llm_configured: bool, tesseract_available: bool) -> tuple[str, Optional[int], str]:
+def render_sidebar(
+    db: Any,
+    llm_configured: bool,
+    tesseract_available: bool,
+    current_user: Optional[dict[str, Any]] = None,
+) -> tuple[str, Optional[int], str]:
     """
     Render the ScholarSync AI sidebar.
 
@@ -37,6 +45,29 @@ def render_sidebar(db: Any, llm_configured: bool, tesseract_available: bool) -> 
             """,
             unsafe_allow_html=True,
         )
+
+        if current_user:
+            full_name = str(current_user.get("full_name") or "Researcher")
+            email = str(current_user.get("email") or "")
+            is_guest = bool(current_user.get("is_guest", False))
+            initials = get_user_initials(full_name)
+            sub_line = "Isolated Demo Guest" if is_guest else email
+            st.markdown(
+                f"""
+                <div class="ss-user-badge">
+                    <div class="ss-user-avatar">{html.escape(initials)}</div>
+                    <div class="ss-user-meta">
+                        <p class="ss-user-name">{html.escape(full_name)}</p>
+                        <p class="ss-user-email" title="{html.escape(email)}">{html.escape(sub_line)}</p>
+                    </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            if st.button("🚪 Logout", key="sidebar_logout_btn", use_container_width=True):
+                logout_user()
+                st.rerun()
+            st.divider()
 
         # Navigation
         if "nav_page" not in st.session_state:

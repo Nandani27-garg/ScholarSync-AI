@@ -15,7 +15,8 @@ def render(ctx: dict[str, Any]) -> None:
     vector_store = ctx["vector_store"]
     ocr_processor = ctx["ocr_processor"]
     active_project_id = ctx["active_project_id"]
-    cfg = get_config()
+    cfg = ctx.get("config") or get_config()
+    current_user = ctx.get("current_user") or {}
 
     st.header("⚙️ Settings & Diagnostics")
     st.caption("Configure LLM credentials for this session, retrieval defaults, and inspect system readiness.")
@@ -69,8 +70,10 @@ def render(ctx: dict[str, Any]) -> None:
         st.markdown(f"**Max Upload Size:** `{cfg.max_upload_mb} MB`")
         st.markdown(f"**Vector Store Chunks:** `{vector_store.count()}` stored in ChromaDB")
     with d2:
+        if current_user:
+            st.markdown(f"**Workspace User:** `{current_user.get('email', '')}` (`user_{current_user.get('user_id', '')}`)")
         st.markdown(f"**SQLite Database:** `{cfg.db_path}`")
-        st.markdown(f"**ChromaDB Directory:** `{cfg.chroma_dir}`")
+        st.markdown(f"**ChromaDB Directory:** `{cfg.chroma_dir}` (`{cfg.chroma_collection}`)")
         tess_ok = ocr_processor.is_available()
         tess_path = ocr_processor.resolve_cmd() if hasattr(ocr_processor, "resolve_cmd") else cfg.tesseract_cmd
         st.markdown(

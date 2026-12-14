@@ -329,6 +329,79 @@ def inject_custom_css(theme: str = "dark") -> None:
         font-weight: 600;
         background: {bg_card_alt};
     }}
+
+    /* Auth screen & sidebar user profile badge */
+    .ss-auth-hero {{
+        background: {hero_bg};
+        border: 1px solid {border_col};
+        border-radius: 16px;
+        padding: 1.5rem 1.75rem;
+        margin-bottom: 1.15rem;
+        text-align: center;
+        animation: fadeSlideIn 0.35s ease-out;
+    }}
+
+    .ss-auth-pill {{
+        display: inline-block;
+        margin-top: 0.65rem;
+        padding: 0.25rem 0.75rem;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        background: {sup_bg};
+        color: {sup_fg};
+        border: 1px solid rgba(16, 185, 129, 0.45);
+    }}
+
+    .ss-user-badge {{
+        display: flex;
+        align-items: center;
+        gap: 0.65rem;
+        background: {bg_card_alt};
+        border: 1px solid {border_col};
+        border-radius: 12px;
+        padding: 0.65rem 0.75rem;
+        margin-bottom: 0.6rem;
+    }}
+
+    .ss-user-avatar {{
+        width: 34px;
+        height: 34px;
+        min-width: 34px;
+        border-radius: 999px;
+        background: {accent_primary};
+        color: #06281E !important;
+        font-weight: 700;
+        font-size: 0.85rem;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        letter-spacing: 0.02em;
+    }}
+
+    .ss-user-meta {{
+        min-width: 0;
+        flex: 1;
+    }}
+
+    .ss-user-name {{
+        font-size: 0.88rem;
+        font-weight: 700;
+        color: {text_primary};
+        margin: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }}
+
+    .ss-user-email {{
+        font-size: 0.73rem;
+        color: {text_muted};
+        margin: 0.08rem 0 0 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }}
     </style>
     """
     st.markdown(css, unsafe_allow_html=True)
