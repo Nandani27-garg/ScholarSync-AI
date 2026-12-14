@@ -41,11 +41,12 @@ def _read_secret_or_env(*keys: str, default: str = "") -> str:
     try:
         import streamlit as st
 
-        for key in keys:
-            if key in st.secrets:
-                val = str(st.secrets[key]).strip()
-                if val:
-                    return val
+        secrets_obj = getattr(st, "secrets", None)
+        if secrets_obj is not None:
+            for key in keys:
+                raw_val = secrets_obj.get(key) if hasattr(secrets_obj, "get") else (secrets_obj[key] if key in secrets_obj else None)
+                if raw_val is not None and str(raw_val).strip():
+                    return str(raw_val).strip()
     except Exception:
         pass
     return default

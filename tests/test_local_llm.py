@@ -146,3 +146,27 @@ def test_offline_cached_embedding_manager():
     vecs = em.embed_texts(["Retrieval augmented generation with local Qwen LoRA."])
     assert len(vecs) == 1
     assert len(vecs[0]) == 384
+
+
+def test_hf_token_detected_from_env_and_st_secrets(monkeypatch):
+    import streamlit as st
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGINGFACEHUB_API_TOKEN", raising=False)
+    monkeypatch.delenv("HF_API_TOKEN", raising=False)
+
+    # 1. Detected from os.getenv("HF_TOKEN")
+    monkeypatch.setenv("HF_TOKEN", "hf_env_detected_token")
+    cfg_env = replace(AppConfig(), llm_mode="cloud")
+    svc_env = LLMService(config=cfg_env)
+    assert svc_env.is_configured() is True
+    assert svc_env._effective_hf_token() == "hf_env_detected_token"
+
+    # 2. Detected from st.secrets.get("HF_TOKEN") even when env var is absent and cfg.hf_token is empty
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setattr(st, "secrets", {"HF_TOKEN": "hf_st_secrets_token"}, raising=False)
+    cfg_empty = replace(AppConfig(), llm_mode="cloud", hf_token="")
+    svc_secrets = LLMService(config=cfg_empty)
+    assert svc_secrets.is_configured() is True
+    assert svc_secrets._effective_hf_token() == "hf_st_secrets_token"
+    assert AppConfig().hf_token == "hf_st_secrets_token"

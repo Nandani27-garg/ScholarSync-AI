@@ -99,11 +99,13 @@ def render(ctx: dict[str, Any]) -> None:
         )
 
         st.markdown("#### Cloud Lightweight Fallback (Streamlit Community Cloud Safe)")
+        if cfg.hf_token and not st.session_state.get("runtime_hf_token"):
+            st.caption("✅ `HF_TOKEN` automatically detected from `st.secrets` / environment (no manual re-entry needed).")
         hf_token_input = st.text_input(
-            "Hugging Face API Token (HF_TOKEN — session override)",
+            "Hugging Face API Token (HF_TOKEN — optional session override)",
             value=st.session_state.get("runtime_hf_token", "") or "",
             type="password",
-            placeholder="hf_... (or set HF_TOKEN in Streamlit st.secrets / .env)",
+            placeholder="Leave blank to use HF_TOKEN from st.secrets / .env",
         )
         hf_model_input = st.text_input(
             "Cloud Inference Model",

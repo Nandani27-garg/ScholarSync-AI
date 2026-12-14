@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
-from config import AppConfig, get_config
+from config import AppConfig, _read_secret_or_env, get_config
 
 logger = logging.getLogger(__name__)
 
@@ -602,7 +602,11 @@ class LLMService:
         return (self.runtime_model or self.config.local_llm_model).strip() or "Qwen/Qwen2.5-0.5B-Instruct"
 
     def _effective_hf_token(self) -> str:
-        return (self.runtime_hf_token if self.runtime_hf_token is not None else self.config.hf_token).strip()
+        if self.runtime_hf_token is not None and self.runtime_hf_token.strip():
+            return self.runtime_hf_token.strip()
+        if (self.config.hf_token or "").strip():
+            return self.config.hf_token.strip()
+        return _read_secret_or_env("HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN", "HF_API_TOKEN", default="")
 
     def _effective_hf_model(self) -> str:
         return (self.runtime_hf_model or self.config.hf_inference_model).strip() or "Qwen/Qwen2.5-1.5B-Instruct"
