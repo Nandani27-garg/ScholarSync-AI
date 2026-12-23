@@ -40,6 +40,7 @@ class ChatService:
         document_ids: Optional[list[int]] = None,
         project_id: Optional[int] = None,
         retrieval_mode: str = "hybrid",
+        use_reranker: Optional[bool] = None,
     ) -> tuple[int, RAGAnswer]:
         history = self.db.get_chat_messages(session_id)
         # Update session title from first question if still generic
@@ -59,6 +60,7 @@ class ChatService:
             project_id=project_id,
             chat_history=history,
             retrieval_mode=retrieval_mode,
+            use_reranker=use_reranker,
         )
 
         citations_dicts = self.rag.serialize_citations(rag_answer.citations)

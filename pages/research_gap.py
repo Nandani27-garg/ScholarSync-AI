@@ -18,7 +18,7 @@ def render(ctx: dict[str, Any]) -> None:
     llm_service = ctx["llm_service"]
     active_project_id = ctx["active_project_id"]
 
-    st.header("🔭 Research Gap Finder")
+    st.header("Research Gap Finder")
     st.caption(
         "Identify recurring methodologies, repeated datasets/algorithms, author-reported limitations, "
         "and potential underexplored directions within your uploaded collection."
@@ -111,7 +111,7 @@ def render(ctx: dict[str, Any]) -> None:
                 st.caption("No research questions generated.")
 
         st.divider()
-        if st.button("🔖 Save to Saved Research", key="save_gap_analysis_btn"):
+        if st.button("Save to Saved Research", key="save_gap_analysis_btn"):
             papers_label = ", ".join(gap_res.paper_names[:3])
             if len(gap_res.paper_names) > 3:
                 papers_label += f" (+{len(gap_res.paper_names) - 3} more)"

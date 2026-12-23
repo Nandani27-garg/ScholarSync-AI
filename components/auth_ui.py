@@ -1,4 +1,4 @@
-"""Streamlit authentication UI (Login, Register, Continue as Demo Guest, Logout helpers)."""
+"""Streamlit authentication UI (Sign In, Create Account, Demo Guest, Logout helpers)."""
 
 from __future__ import annotations
 
@@ -20,15 +20,10 @@ _WORKSPACE_SESSION_KEYS = (
     "last_gap_result",
     "last_gap_docs",
     "export_ready_report",
-    "runtime_llm_mode",
     "runtime_local_model",
     "runtime_local_files_only",
-    "runtime_hf_token",
-    "runtime_hf_adapter_repo",
-    "runtime_hf_model",
-    "runtime_hf_endpoint",
-    "runtime_gemini_api_key",
-    "runtime_gemini_model",
+    "runtime_require_adapter",
+    "runtime_enable_reranker",
     "ui_theme",
 )
 
@@ -64,11 +59,11 @@ def get_user_initials(full_name: str) -> str:
 
 
 def render_auth_screen(auth_manager: AuthManager) -> None:
-    """Render the login / account creation / demo guest landing screen."""
+    """Render the login, account registration, and demo guest landing screen."""
     if "ui_theme" not in st.session_state:
         st.session_state["ui_theme"] = "dark"
 
-    top_left, top_right = st.columns([4.5, 1.2])
+    _, top_right = st.columns([4.5, 1.2])
     with top_right:
         is_dark = st.toggle(
             "Emerald Dark Theme",
@@ -85,17 +80,17 @@ def render_auth_screen(auth_manager: AuthManager) -> None:
         st.markdown(
             """
             <div class="ss-auth-hero">
-                <p class="ss-hero-title" style="font-size:1.85rem;">🎓 ScholarSync AI</p>
+                <p class="ss-hero-title" style="font-size:1.85rem;">ScholarSync AI</p>
                 <p class="ss-hero-sub">
                     Autonomous Research Paper Assistant Using Retrieval-Augmented Generation
                 </p>
-                <span class="ss-auth-pill">🔒 Private Multi-User Workspaces &bull; Isolated Vector DB</span>
+                <span class="ss-auth-pill">Private Multi-User Workspaces &bull; Local Vector Retrieval</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        sign_in_tab, register_tab = st.tabs(["🔐 Sign In", "✨ Create Account"])
+        sign_in_tab, register_tab = st.tabs(["Sign In", "Create Account"])
 
         with sign_in_tab:
             with st.form("auth_login_form", clear_on_submit=False):
@@ -127,7 +122,7 @@ def render_auth_screen(auth_manager: AuthManager) -> None:
             with st.form("auth_register_form", clear_on_submit=False):
                 reg_name = st.text_input(
                     "Full Name",
-                    placeholder="e.g., Nandani Garg",
+                    placeholder="Full Name",
                     key="auth_reg_name",
                 )
                 reg_email = st.text_input(
@@ -165,10 +160,10 @@ def render_auth_screen(auth_manager: AuthManager) -> None:
 
         st.divider()
         st.caption(
-            "Want to explore immediately? Launch an isolated Demo Guest workspace with its own private database and vector collection."
+            "Launch a temporary isolated Demo Guest workspace with its own private SQLite database and vector collection."
         )
         if st.button(
-            "🚀 Continue as Demo Guest",
+            "Continue as Demo Guest",
             key="auth_demo_guest_btn",
             use_container_width=True,
         ):
@@ -176,4 +171,4 @@ def render_auth_screen(auth_manager: AuthManager) -> None:
             set_authenticated_user(guest_res["user"])
             st.rerun()
 
-        st.caption("🔒 Encrypted & isolated research workspaces for every user.")
+        st.caption("Isolated research workspaces with PBKDF2-SHA256 credential hashing.")

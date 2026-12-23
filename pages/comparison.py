@@ -48,7 +48,7 @@ def render(ctx: dict[str, Any]) -> None:
     llm_service = ctx["llm_service"]
     active_project_id = ctx["active_project_id"]
 
-    st.header("⚖️ Cross-Paper Comparison")
+    st.header("Cross-Paper Comparison")
     st.caption(
         "Compare two or more uploaded research papers across objectives, methodologies, algorithms, "
         "datasets, metrics, reported performance, findings, limitations, and future directions."
@@ -91,7 +91,7 @@ def render(ctx: dict[str, Any]) -> None:
 
             csv_bytes = ExportService.comparison_rows_to_csv_bytes(comp_res.rows)
             st.download_button(
-                label="⬇️ Download Comparison Table (CSV)",
+                label="Download Comparison Table (CSV)",
                 data=csv_bytes,
                 file_name="scholarsync_comparison.csv",
                 mime="text/csv",
@@ -116,7 +116,7 @@ def render(ctx: dict[str, Any]) -> None:
             st.caption("No explicit differences summarized.")
 
         st.divider()
-        if st.button("🔖 Save Comparison to Saved Research", key="save_comparison_btn"):
+        if st.button("Save Comparison to Saved Research", key="save_comparison_btn"):
             papers_label = ", ".join(comp_res.paper_names[:3])
             if len(comp_res.paper_names) > 3:
                 papers_label += f" (+{len(comp_res.paper_names) - 3} more)"

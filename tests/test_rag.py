@@ -169,29 +169,36 @@ def test_summarizer_comparison_gap_and_exports(tmp_path: Path, sample_research_p
     assert b"Dimension" in csv_bytes
 
 
-def test_default_gemini_model_and_llm_failure_fallback(tmp_path: Path, sample_research_pdfs: list[Path], monkeypatch):
-    monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    from config import AppConfig
+def test_default_local_model_and_llm_failure_fallback(tmp_path: Path, sample_research_pdfs: list[Path], monkeypatch):
+    monkeypatch.delenv("LOCAL_LLM_MODEL", raising=False)
+    from config import AppConfig, INSUFFICIENT_EVIDENCE_MESSAGE
     from pages.research_chat import _serialize_citations, _serialize_verification
-    from services.llm_service import GeminiProvider, LLMResponse
+    from services.llm_service import LLMResponse, LocalLoRAProvider
 
     cfg = AppConfig()
-    assert cfg.gemini_model == "gemini-3.5-flash-lite"
-    assert GeminiProvider(api_key="test-key").model == "gemini-3.5-flash-lite"
-    assert LLMService(config=cfg).get_provider_info()["model"] == "Qwen/Qwen2.5-0.5B-Instruct"
-    assert LLMService(config=cfg, runtime_mode="gemini").get_provider_info()["model"] == "gemini-3.5-flash-lite"
+    assert cfg.local_llm_model == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert LocalLoRAProvider().base_model == "Qwen/Qwen2.5-0.5B-Instruct"
+    info = LLMService(config=cfg).get_provider_info()
+    assert info["model"] == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert info["provider"] in {"local_lora", "local_base"}
 
     _, db, _, retriever = _setup_indexed_workspace(tmp_path, sample_research_pdfs)
+
+    # Empty retrieval returns canonical abstention message
+    rag_ok = RAGPipeline(retriever=retriever, llm_service=LLMService(provider=MockLLMProvider("Unused")), db=db)
+    empty_ans = rag_ok.ask("xyzzyqv unrelated quantum banana moonbase", min_similarity=0.99, retrieval_mode="dense")
+    assert empty_ans.answer == INSUFFICIENT_EVIDENCE_MESSAGE
+    assert empty_ans.verification.overall_status == "Insufficient Evidence"
 
     class FailingProvider:
         def generate(self, prompt: str, system_prompt: str = "", temperature: float = 0.2, max_tokens: int = 2048):
             return LLMResponse(
                 text="",
-                model="gemini-3.5-flash-lite",
-                provider="gemini",
+                model="Qwen/Qwen2.5-0.5B-Instruct",
+                provider="local_lora",
                 success=False,
-                error_type="api_error",
-                error_message="Simulated API error",
+                error_type="local_inference_error",
+                error_message="Simulated local model failure",
             )
 
     rag = RAGPipeline(retriever=retriever, llm_service=LLMService(provider=FailingProvider()), db=db)

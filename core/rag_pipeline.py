@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
-from config import STRICT_RAG_SYSTEM_PROMPT, get_config
+from config import INSUFFICIENT_EVIDENCE_MESSAGE, STRICT_RAG_SYSTEM_PROMPT, get_config
 from core.answer_verifier import AnswerVerifier
 from core.citation_manager import CitationManager
 from core.retrieval import SemanticRetriever
@@ -76,6 +76,7 @@ class RAGPipeline:
         chat_history: Optional[list[dict[str, Any]]] = None,
         min_similarity: float = 0.12,
         retrieval_mode: str = "hybrid",
+        use_reranker: Optional[bool] = None,
     ) -> RAGAnswer:
         cfg = get_config()
         k = top_k if top_k is not None else cfg.default_top_k
@@ -87,17 +88,13 @@ class RAGPipeline:
             project_id=project_id,
             min_similarity=min_similarity,
             mode=retrieval_mode,
+            use_reranker=use_reranker,
         )
 
         if not retrieval.chunks:
-            msg = (
-                "The answer cannot be established from the uploaded documents because no relevant "
-                "passages were retrieved for your query in the selected scope. Try selecting more "
-                "documents, lowering the similarity threshold, or rephrasing your question."
-            )
             return RAGAnswer(
                 question=question,
-                answer=msg,
+                answer=INSUFFICIENT_EVIDENCE_MESSAGE,
                 retrieved_chunks=[],
                 citations=[],
                 citation_audit={"referenced_count": 0, "valid_citations": [], "unverified_citations": []},
@@ -119,8 +116,8 @@ class RAGPipeline:
             "INSTRUCTIONS:\n"
             "1. Answer strictly using the RETRIEVED RESEARCH CONTEXT above.\n"
             "2. Attach inline citations in the exact format [DocumentName, p. PageNumber] after claims.\n"
-            "3. If the context does not contain enough evidence to answer part or all of the question, "
-            "explicitly state that it cannot be established from the uploaded documents.\n"
+            "3. If the context does not contain enough evidence to answer the question, reply with: "
+            f'"{INSUFFICIENT_EVIDENCE_MESSAGE}"\n'
             "4. If different papers report differing values or conclusions, point out both with their respective citations."
         )
 

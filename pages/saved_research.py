@@ -13,7 +13,7 @@ def render(ctx: dict[str, Any]) -> None:
     db = ctx["db"]
     active_project_id = ctx["active_project_id"]
 
-    st.header("🔖 Saved Research")
+    st.header("Saved Research")
     st.caption("Browse and search conversation history, bookmarked AI answers, and saved source passages.")
 
     search_q = st.text_input(
@@ -23,7 +23,7 @@ def render(ctx: dict[str, Any]) -> None:
     )
 
     t_chats, t_bookmarks, t_passages = st.tabs(
-        ["💬 Conversations", "🔖 Bookmarks", "📌 Saved Passages"]
+        ["Conversations", "Bookmarks", "Saved Passages"]
     )
 
     with t_chats:
@@ -69,7 +69,7 @@ def render(ctx: dict[str, Any]) -> None:
                 badge = " · [Gap Analysis]"
             else:
                 badge = ""
-            with st.expander(f"🔖 {title[:90]}{badge} ({bm['created_at']})", expanded=False):
+            with st.expander(f"{title[:90]}{badge} ({bm['created_at']})", expanded=False):
                 if bm.get("question"):
                     st.markdown(f"**Title / Question:** {bm['question']}")
                 st.markdown(bm["answer"])
@@ -84,7 +84,7 @@ def render(ctx: dict[str, Any]) -> None:
             st.info("No saved passages yet. Save passages from Semantic Search or Chat citations.")
         for p in passages:
             with st.expander(
-                f"📌 {p['document_name']} — Page {p['page_number']} ({p['created_at']})",
+                f"{p['document_name']} — Page {p['page_number']} ({p['created_at']})",
                 expanded=False,
             ):
                 if p.get("note"):

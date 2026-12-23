@@ -65,6 +65,27 @@ def test_auth_manager_register_login_and_demo_guest(tmp_path: Path):
     assert g1["user"]["user_id"] != g2["user"]["user_id"]
     assert g1["user"]["email"] != g2["user"]["email"]
 
+    # Login rate-limiting lockout after 5 consecutive failures
+    for _ in range(5):
+        fail_res = auth.authenticate_user("alice@example.edu", "WrongPassword")
+        assert fail_res["success"] is False
+    locked_res = auth.authenticate_user("alice@example.edu", "StrongPass99")
+    assert locked_res["success"] is False
+    assert "too many failed login attempts" in locked_res["error"].lower()
+
+    # Stale guest cleanup deletes expired guests & dirs while preserving registered users
+    guest_dir = tmp_path / "data" / f"user_{g1['user']['user_id']}"
+    guest_dir.mkdir(parents=True, exist_ok=True)
+    with auth.connection() as conn:
+        conn.execute(
+            "UPDATE users SET created_at = '2020-01-01 00:00:00 UTC' WHERE id = ?",
+            (g1["user"]["user_id"],),
+        )
+    removed = auth.cleanup_stale_guests(max_age_hours=24, data_dir=tmp_path / "data")
+    assert removed == 1
+    assert not guest_dir.exists()
+    assert auth.get_user_by_id(reg["user"]["user_id"]) is not None
+
 
 def test_per_user_data_and_vector_isolation(tmp_path: Path):
     auth = AuthManager(db_path=tmp_path / "users.db")

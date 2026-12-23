@@ -15,7 +15,7 @@ def render(ctx: dict[str, Any]) -> None:
     doc_service = ctx["doc_service"]
     active_project_id = ctx["active_project_id"]
 
-    st.header("📚 My Research Library")
+    st.header("My Research Library")
     st.caption("Upload multiple research PDFs, organize them into projects, and inspect extracted page text & OCR output.")
 
     # 1. Project creation & management
@@ -117,7 +117,7 @@ def render(ctx: dict[str, Any]) -> None:
     with inv_col1:
         st.subheader("Uploaded Documents")
     with inv_col2:
-        if st.button("🔄 Re-index & Refresh All Metadata", use_container_width=True, key="lib_reindex_all"):
+        if st.button("Re-index & Refresh All Metadata", use_container_width=True, key="lib_reindex_all"):
             all_docs = db.list_documents(project_id=active_project_id)
             if not all_docs:
                 st.info("No documents available to re-index.")
@@ -152,7 +152,7 @@ def render(ctx: dict[str, Any]) -> None:
         doc_id = doc["id"]
         size_kb = round(doc["file_size_bytes"] / 1024, 1)
         header = (
-            f"📄 {doc['original_filename']}  |  Status: {doc['status'].upper()}  |  "
+            f"{doc['original_filename']}  |  Status: {doc['status'].upper()}  |  "
             f"{doc['page_count']} pages  |  {doc['chunk_count']} chunks  |  {size_kb} KB"
         )
         with st.expander(header, expanded=False):

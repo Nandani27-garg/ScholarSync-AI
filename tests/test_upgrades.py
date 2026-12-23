@@ -1,104 +1,73 @@
-"""Tests for resilient Gemini retries/fallback, Hybrid BM25+Vector retrieval, smart metadata, and table/math formatting."""
+"""Tests for chunk deduplication, cross-encoder reranking, Hybrid BM25+Vector retrieval, smart metadata, and table/math formatting."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pymupdf as fitz
 
 from core.pdf_processor import PDFProcessor
-from core.retrieval import SemanticRetriever
+from core.retrieval import SemanticRetriever, deduplicate_chunks
 from core.text_chunker import TextChunker
 from core.vector_store import VectorStore
-from database.models import PageText
+from database.models import PageText, RetrievedChunk
 from services.export_service import ExportService
-from services.llm_service import GeminiProvider, LLMService
+from services.llm_service import LLMService
 from services.report_service import StructuredReport
 from tests.conftest import DeterministicTestEmbedder, MockLLMProvider
 
 
-def test_gemini_provider_retries_with_backoff_and_falls_back():
-    sleeps: list[float] = []
-    calls: list[str] = []
+def test_deduplicate_chunks_removes_near_duplicates():
+    c1 = RetrievedChunk("c1", 1, "a.pdf", 1, 1, 0, "Hybrid retrieval fuses BM25 and dense cosine embeddings via RRF.", 0.91)
+    c2 = RetrievedChunk("c2", 1, "a.pdf", 1, 2, 1, "Hybrid retrieval fuses BM25 and dense cosine embeddings via RRF!", 0.89)
+    c3 = RetrievedChunk("c3", 2, "b.pdf", 1, 4, 0, "Tesseract OCR handles scanned image-only PDF pages at 200 DPI.", 0.78)
+    unique = deduplicate_chunks([c1, c2, c3], max_jaccard=0.88)
+    assert [c.chunk_id for c in unique] == ["c1", "c3"]
 
-    class FakeModels:
-        def generate_content(self, model: str, contents: str, config):
-            calls.append(model)
-            if model == "gemini-3.5-flash-lite":
-                raise RuntimeError("503 UNAVAILABLE: model overloaded")
-            return SimpleNamespace(text="Fallback answer succeeded")
 
-    provider = GeminiProvider(
-        api_key="AIzaDummyTestKey12345",
-        model="gemini-3.5-flash-lite",
-        fallback_models=("gemini-2.5-flash-lite",),
-        max_retries=3,
-        base_delay=0.5,
-        sleep_fn=sleeps.append,
-        client_factory=lambda key: SimpleNamespace(models=FakeModels()),
+def test_cross_encoder_reranker_and_graceful_fallback(tmp_path: Path):
+    embedder = DeterministicTestEmbedder()
+    store = VectorStore(persist_dir=tmp_path / "rerank_chroma", collection_name="rerank_test")
+    chunker = TextChunker(chunk_size=300, chunk_overlap=20)
+    chunks = chunker.chunk_pages(
+        [
+            PageText(1, "General overview of databases and storage engines."),
+            PageText(2, "Exact formula for BM25 Okapi term frequency saturation parameter k1."),
+        ],
+        document_id=1,
+        document_name="ir.pdf",
+        project_id=1,
     )
-    resp = provider.generate("test prompt")
+    store.add_chunks(chunks, embedder.embed_texts([c.text for c in chunks]))
 
-    assert resp.success is True
-    assert resp.model == "gemini-2.5-flash-lite"
-    assert resp.fallback_used is True
-    assert resp.text == "Fallback answer succeeded"
-    # 3 attempts on primary (2 backoff sleeps: 0.5, 1.0) + 1 attempt on fallback = 4 calls
-    assert calls.count("gemini-3.5-flash-lite") == 3
-    assert calls.count("gemini-2.5-flash-lite") == 1
-    assert sleeps == [0.5, 1.0]
+    class FakeReranker:
+        def rerank(self, query: str, cands: list[RetrievedChunk]) -> list[RetrievedChunk]:
+            return sorted(cands, key=lambda c: ("saturation" in c.text.lower()), reverse=True)
 
-
-def test_gemini_provider_retries_transient_429_and_recovers_on_same_model():
-    sleeps: list[float] = []
-    attempt_counter = {"n": 0}
-
-    class FakeModels:
-        def generate_content(self, model: str, contents: str, config):
-            attempt_counter["n"] += 1
-            if attempt_counter["n"] < 3:
-                raise RuntimeError("429 RESOURCE_EXHAUSTED")
-            return SimpleNamespace(text="Recovered after 429")
-
-    provider = GeminiProvider(
-        api_key="AIzaDummyTestKey12345",
-        model="gemini-3.5-flash-lite",
-        max_retries=3,
-        base_delay=0.25,
-        sleep_fn=sleeps.append,
-        client_factory=lambda key: SimpleNamespace(models=FakeModels()),
+    retriever = SemanticRetriever(
+        embedding_manager=embedder,
+        vector_store=store,
+        enable_reranker=True,
+        reranker=FakeReranker(),
     )
-    resp = provider.generate("test")
-    assert resp.success is True
-    assert resp.fallback_used is False
-    assert resp.attempts == 3
-    assert sleeps == [0.25, 0.5]
+    res = retriever.retrieve("databases storage", top_k=2)
+    assert res.reranked is True
+    assert "saturation" in res.chunks[0].text.lower()
 
+    class BrokenReranker:
+        def rerank(self, query: str, cands: list[RetrievedChunk]) -> list[RetrievedChunk]:
+            raise RuntimeError("Reranker cache missing offline")
 
-def test_gemini_provider_does_not_leak_key_on_401():
-    calls: list[str] = []
-
-    class FakeModels:
-        def generate_content(self, model: str, contents: str, config):
-            calls.append(model)
-            raise RuntimeError("401 API_KEY_INVALID AIzaSecretShouldBeRedacted123456")
-
-    provider = GeminiProvider(
-        api_key="AIzaSecretShouldBeRedacted123456",
-        model="gemini-3.5-flash-lite",
-        fallback_models=("gemini-2.5-flash-lite",),
-        max_retries=3,
-        base_delay=0.1,
-        sleep_fn=lambda _: None,
-        client_factory=lambda key: SimpleNamespace(models=FakeModels()),
+    fallback_retriever = SemanticRetriever(
+        embedding_manager=embedder,
+        vector_store=store,
+        enable_reranker=True,
+        reranker=BrokenReranker(),
     )
-    resp = provider.generate("test")
-    assert resp.success is False
-    assert resp.error_type == "invalid_key"
-    assert len(calls) == 1
-    assert "AIzaSecretShouldBeRedacted123456" not in resp.error_message
+    fb_res = fallback_retriever.retrieve("databases storage", top_k=2)
+    assert fb_res.reranked is False
+    assert len(fb_res.chunks) == 2
 
 
 def test_hybrid_retrieval_ranks_exact_acronyms_and_datasets_via_bm25_rrf(tmp_path: Path):

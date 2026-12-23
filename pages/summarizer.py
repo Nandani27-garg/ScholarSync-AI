@@ -15,7 +15,7 @@ def render(ctx: dict[str, Any]) -> None:
     llm_service = ctx["llm_service"]
     active_project_id = ctx["active_project_id"]
 
-    st.header("📝 Paper Summarizer")
+    st.header("Paper Summarizer")
     st.caption(
         "Automatically detects academic sections (or falls back to page ranges when headings are absent) "
         "and produces grounded, non-repetitive summaries."
@@ -125,7 +125,7 @@ def render(ctx: dict[str, Any]) -> None:
                     st.markdown(sec_summary)
 
         st.divider()
-        if st.button("🔖 Save Summary to Saved Research", key=f"save_summary_{doc['id']}"):
+        if st.button("Save Summary to Saved Research", key=f"save_summary_{doc['id']}"):
             summary_md = format_summary_markdown(result)
             db.add_bookmark(
                 question=f"Paper Summary: {result.document_name}",

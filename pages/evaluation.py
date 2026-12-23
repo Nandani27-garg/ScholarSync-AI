@@ -16,9 +16,10 @@ from core.evaluation_engine import RAGEvaluationEngine
 
 def _render_training_metrics_section(outputs_dir: Path) -> None:
     st.divider()
-    st.subheader("🧪 Local LoRA Fine-Tuning & Loss Curve")
+    st.subheader("Local LoRA Fine-Tuning & Benchmark Results")
     metrics_file = outputs_dir / "training_metrics.json"
     curve_file = outputs_dir / "loss_curve.png"
+    bench_file = outputs_dir / "base_vs_lora_eval.json"
 
     if not metrics_file.exists() and not curve_file.exists():
         st.info(
@@ -44,15 +45,49 @@ def _render_training_metrics_section(outputs_dir: Path) -> None:
             ev_l = meta.get("final_eval_loss")
             m4.metric("Validation Loss", f"{ev_l:.4f}" if isinstance(ev_l, (int, float)) else "N/A")
             st.caption(
-                f"LoRA Rank `r={meta.get('lora_r')}` | Examples: `{meta.get('train_examples')}` train / "
-                f"`{meta.get('eval_examples')}` val | Steps: `{meta.get('global_steps')}` | "
-                f"Duration: `{meta.get('duration_seconds')}s` | Completed: `{meta.get('completed_at')}`"
+                f"LoRA Rank r={meta.get('lora_r')} | Examples: {meta.get('train_examples')} train / "
+                f"{meta.get('eval_examples')} val | Steps: {meta.get('global_steps')} | "
+                f"Duration: {meta.get('duration_seconds')}s | Completed: {meta.get('completed_at')}"
             )
         except Exception as exc:
             st.warning(f"Could not parse training_metrics.json: {exc}")
 
     if curve_file.exists():
         st.image(str(curve_file), caption="Training & Validation Loss Curve (PEFT LoRA)", use_container_width=True)
+
+    if bench_file.exists():
+        try:
+            bench = json.loads(bench_file.read_text(encoding="utf-8"))
+            base_m = bench.get("base_model_metrics", {})
+            lora_m = bench.get("fine_tuned_lora_metrics", {})
+            st.markdown("#### Base Model vs. Fine-Tuned LoRA Adapter Evaluation")
+            comp_df = pd.DataFrame(
+                [
+                    {
+                        "Metric": "Answer Relevance (Token F1)",
+                        "Base Model": base_m.get("avg_answer_relevance"),
+                        "Fine-Tuned LoRA": lora_m.get("avg_answer_relevance"),
+                    },
+                    {
+                        "Metric": "Context Relevance",
+                        "Base Model": base_m.get("avg_context_relevance"),
+                        "Fine-Tuned LoRA": lora_m.get("avg_context_relevance"),
+                    },
+                    {
+                        "Metric": "Citation Correctness",
+                        "Base Model": base_m.get("avg_citation_correctness"),
+                        "Fine-Tuned LoRA": lora_m.get("avg_citation_correctness"),
+                    },
+                    {
+                        "Metric": "Hallucination Rate (Lower Better)",
+                        "Base Model": base_m.get("avg_hallucination_rate"),
+                        "Fine-Tuned LoRA": lora_m.get("avg_hallucination_rate"),
+                    },
+                ]
+            )
+            st.dataframe(comp_df, use_container_width=True, hide_index=True)
+        except Exception as exc:
+            st.warning(f"Could not parse base_vs_lora_eval.json: {exc}")
 
 
 def render(ctx: dict[str, Any]) -> None:
@@ -63,7 +98,7 @@ def render(ctx: dict[str, Any]) -> None:
     active_project_id = ctx["active_project_id"]
     cfg = ctx.get("config") or get_config()
 
-    st.header("📊 RAG Evaluation Dashboard")
+    st.header("RAG Evaluation Dashboard")
     st.caption(
         "Evaluate retrieval quality (Precision@K, Recall@K, latency) and answer quality "
         "(Faithfulness, Citation Accuracy, Answer Relevance) against a manually verified QA dataset."
@@ -93,7 +128,7 @@ def render(ctx: dict[str, Any]) -> None:
         ds_name = st.text_input("Dataset Name", placeholder="e.g., Major Project Benchmark v1")
         template_json = json.dumps(RAGEvaluationEngine.template_items(), indent=2)
         st.download_button(
-            "⬇️ Download JSON Dataset Template",
+            "Download JSON Dataset Template",
             data=template_json,
             file_name="evaluation_template.json",
             mime="application/json",
@@ -201,7 +236,7 @@ def render(ctx: dict[str, Any]) -> None:
                 db.delete_evaluation_dataset(active_ds["id"])
                 st.rerun()
 
-        if st.button("▶️ Run RAG Evaluation", type="primary"):
+        if st.button("Run RAG Evaluation", type="primary"):
             if not indexed_docs:
                 st.error("Upload and index papers before running evaluation.")
             else:

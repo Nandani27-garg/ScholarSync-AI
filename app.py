@@ -32,8 +32,7 @@ from services.document_service import DocumentService
 from services.llm_service import LLMService
 
 st.set_page_config(
-    page_title="ScholarSync AI — Research Paper Assistant",
-    page_icon="🎓",
+    page_title="ScholarSync AI — Autonomous Research Assistant",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -42,7 +41,7 @@ st.set_page_config(
 @st.cache_resource
 def _get_shared_ml_resources():
     cfg = get_config()
-    embedding_manager = EmbeddingManager(cfg.embedding_model)
+    embedding_manager = EmbeddingManager(cfg.embedding_model, local_files_only=cfg.local_files_only)
     ocr_processor = OCRProcessor()
     auth_manager = AuthManager(cfg.auth_db_path)
     return embedding_manager, ocr_processor, auth_manager
@@ -75,27 +74,23 @@ def main() -> None:
     user_cfg = get_user_config(uid)
     db, vector_store = _get_user_storage(uid)
 
-    runtime_mode = st.session_state.get("runtime_llm_mode", "")
-    runtime_model = st.session_state.get("runtime_local_model") or st.session_state.get("runtime_gemini_model", "")
-    runtime_hf_token = st.session_state.get("runtime_hf_token", None)
-    runtime_hf_adapter_repo = st.session_state.get("runtime_hf_adapter_repo", None)
-    runtime_hf_model = st.session_state.get("runtime_hf_model", "")
-    runtime_hf_endpoint = st.session_state.get("runtime_hf_endpoint", None)
+    runtime_model = st.session_state.get("runtime_local_model", "")
     runtime_local_files_only = st.session_state.get("runtime_local_files_only", None)
-    runtime_key = st.session_state.get("runtime_gemini_api_key", "")
+    runtime_require_adapter = st.session_state.get("runtime_require_adapter", None)
+    runtime_enable_reranker = st.session_state.get("runtime_enable_reranker", None)
+
     llm_service = LLMService(
         config=user_cfg,
-        runtime_api_key=runtime_key or None,
         runtime_model=runtime_model or None,
-        runtime_mode=runtime_mode or None,
-        runtime_hf_token=runtime_hf_token,
-        runtime_hf_adapter_repo=runtime_hf_adapter_repo,
-        runtime_hf_model=runtime_hf_model or None,
-        runtime_hf_endpoint=runtime_hf_endpoint,
         runtime_local_files_only=runtime_local_files_only,
+        runtime_require_adapter=runtime_require_adapter,
     )
 
-    retriever = SemanticRetriever(embedding_manager=embedding_manager, vector_store=vector_store)
+    retriever = SemanticRetriever(
+        embedding_manager=embedding_manager,
+        vector_store=vector_store,
+        enable_reranker=runtime_enable_reranker,
+    )
     rag_pipeline = RAGPipeline(retriever=retriever, llm_service=llm_service, db=db)
     doc_service = DocumentService(
         db=db,

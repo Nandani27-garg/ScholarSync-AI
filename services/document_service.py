@@ -43,7 +43,9 @@ class DocumentService:
         self.config = config or get_config()
         self.config.ensure_directories()
         self.db = db or DatabaseManager(self.config.db_path)
-        self.pdf_processor = pdf_processor or PDFProcessor(llm_service=llm_service)
+        has_custom_mock = bool(llm_service is not None and getattr(llm_service, "_custom_provider", None) is not None)
+        meta_llm = llm_service if (has_custom_mock or getattr(self.config, "llm_metadata_extraction", False)) else None
+        self.pdf_processor = pdf_processor or PDFProcessor(llm_service=meta_llm)
         self.chunker = chunker or TextChunker(
             chunk_size=self.config.chunk_size,
             chunk_overlap=self.config.chunk_overlap,

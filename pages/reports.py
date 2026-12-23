@@ -33,7 +33,7 @@ def _render_download_buttons(report, base_filename: str, csv_rows=None) -> None:
     cols = st.columns(3 if csv_rows else 2)
     with cols[0]:
         st.download_button(
-            "⬇️ Download PDF",
+            "Download PDF",
             data=pdf_bytes,
             file_name=f"{base_filename}.pdf",
             mime="application/pdf",
@@ -41,7 +41,7 @@ def _render_download_buttons(report, base_filename: str, csv_rows=None) -> None:
         )
     with cols[1]:
         st.download_button(
-            "⬇️ Download DOCX",
+            "Download DOCX",
             data=docx_bytes,
             file_name=f"{base_filename}.docx",
             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -51,7 +51,7 @@ def _render_download_buttons(report, base_filename: str, csv_rows=None) -> None:
         with cols[2]:
             csv_bytes = ExportService.comparison_rows_to_csv_bytes(csv_rows)
             st.download_button(
-                "⬇️ Download CSV",
+                "Download CSV",
                 data=csv_bytes,
                 file_name=f"{base_filename}.csv",
                 mime="text/csv",
@@ -64,7 +64,7 @@ def render(ctx: dict[str, Any]) -> None:
     llm_service = ctx["llm_service"]
     active_project_id = ctx["active_project_id"]
 
-    st.header("📄 Reports & Exports")
+    st.header("Reports & Exports")
     st.caption(
         "Generate and export Paper Summaries, Literature Review Drafts, Cross-Paper Comparisons, "
         "Research Gap Reports, and Cited Q&A Reports in PDF, DOCX, and CSV formats."

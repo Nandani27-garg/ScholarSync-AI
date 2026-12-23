@@ -1,4 +1,4 @@
-"""Multi-user authentication manager for ScholarSync AI (SQLite + PBKDF2-HMAC-SHA256)."""
+"""Multi-user authentication manager for ScholarSync AI (SQLite + PBKDF2-HMAC-SHA256 + Rate Limiting)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,12 @@ import hmac
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -19,6 +21,8 @@ from config import get_config
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _HASH_ALGORITHM = "pbkdf2_sha256"
 _HASH_ITERATIONS = 260_000
+_MAX_FAILED_ATTEMPTS = 5
+_LOCKOUT_SECONDS = 60
 
 
 def _utc_now() -> str:
@@ -58,7 +62,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 class AuthManager:
-    """Manages user registration, credential verification, and isolated guest accounts in SQLite."""
+    """Manages user registration, rate-limited authentication, and isolated guest sessions in SQLite."""
 
     def __init__(self, db_path: Optional[Path | str] = None) -> None:
         cfg = get_config()
@@ -70,6 +74,9 @@ class AuthManager:
     def connection(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         try:
             yield conn
             conn.commit()
@@ -91,6 +98,12 @@ class AuthManager:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+
+                CREATE TABLE IF NOT EXISTS login_attempts (
+                    email TEXT PRIMARY KEY,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    locked_until REAL NOT NULL DEFAULT 0.0
+                );
                 """
             )
 
@@ -166,19 +179,47 @@ class AuthManager:
         return {"success": True, "user": user, "message": "Account created successfully."}
 
     def authenticate_user(self, email: str, password: str) -> dict[str, Any]:
-        """Verify email and password against SQLite user records."""
+        """Verify email and password against SQLite user records with lockout protection."""
         clean_email = normalize_email(email)
         if not clean_email or not password:
             return {"success": False, "error": "Please enter both email and password."}
 
+        now_ts = time.time()
         with self.connection() as conn:
+            attempt_row = conn.execute(
+                "SELECT failed_count, locked_until FROM login_attempts WHERE email = ?",
+                (clean_email,),
+            ).fetchone()
+            if attempt_row and float(attempt_row["locked_until"]) > now_ts:
+                remaining = int(max(1, float(attempt_row["locked_until"]) - now_ts))
+                return {
+                    "success": False,
+                    "error": f"Too many failed login attempts. Try again in {remaining} seconds.",
+                }
+
             row = conn.execute(
                 "SELECT id, full_name, email, password_hash, created_at FROM users WHERE email = ?",
                 (clean_email,),
             ).fetchone()
 
-        if not row or not verify_password(password, str(row["password_hash"])):
-            return {"success": False, "error": "Invalid email or password."}
+            valid = bool(row and verify_password(password, str(row["password_hash"])))
+            if not valid:
+                prev_count = int(attempt_row["failed_count"]) if attempt_row else 0
+                if attempt_row and float(attempt_row["locked_until"]) <= now_ts and prev_count >= _MAX_FAILED_ATTEMPTS:
+                    prev_count = 0
+                new_count = prev_count + 1
+                lock_until = (now_ts + _LOCKOUT_SECONDS) if new_count >= _MAX_FAILED_ATTEMPTS else 0.0
+                conn.execute(
+                    """
+                    INSERT INTO login_attempts (email, failed_count, locked_until)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(email) DO UPDATE SET failed_count = excluded.failed_count, locked_until = excluded.locked_until
+                    """,
+                    (clean_email, new_count, lock_until),
+                )
+                return {"success": False, "error": "Invalid email or password."}
+
+            conn.execute("DELETE FROM login_attempts WHERE email = ?", (clean_email,))
 
         return {"success": True, "user": self._row_to_user(row)}
 
@@ -205,3 +246,31 @@ class AuthManager:
             "is_guest": True,
         }
         return {"success": True, "user": user, "message": "Signed in with an isolated Demo Guest workspace."}
+
+    def cleanup_stale_guests(
+        self,
+        max_age_hours: int = 24,
+        data_dir: Optional[Path] = None,
+    ) -> int:
+        """Delete expired Demo Guest user rows and their isolated workspace directories."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=max(1, int(max_age_hours)))).strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        )
+        base_data = Path(data_dir) if data_dir else get_config().data_dir
+        removed = 0
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM users WHERE email LIKE '%@demo.scholarsync.local' AND created_at < ?",
+                (cutoff,),
+            ).fetchall()
+            guest_ids = [int(r["id"]) for r in rows]
+            if guest_ids:
+                placeholders = ",".join("?" for _ in guest_ids)
+                conn.execute(f"DELETE FROM users WHERE id IN ({placeholders})", guest_ids)
+                removed = len(guest_ids)
+
+        for gid in guest_ids:
+            guest_dir = base_data / f"user_{gid}"
+            if guest_dir.exists() and guest_dir.is_dir():
+                shutil.rmtree(guest_dir, ignore_errors=True)
+        return removed

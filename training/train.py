@@ -18,6 +18,7 @@ from typing import Any, Optional
 import torch
 
 from config import BASE_DIR
+from training.prepare_dataset import prepare_instruction_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -58,24 +59,11 @@ def detect_hardware_profile() -> dict[str, Any]:
 
 
 def load_instruction_dataset(jsonl_path: Path | str) -> list[dict[str, Any]]:
-    """Load and validate JSONL instruction-tuning samples."""
-    path = Path(jsonl_path)
-    if not path.exists():
-        raise FileNotFoundError(f"Training dataset not found: {path}")
-
-    records: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as fh:
-        for line_no, raw in enumerate(fh, start=1):
-            stripped = raw.strip()
-            if not stripped:
-                continue
-            item = json.loads(stripped)
-            if not item.get("instruction") or not item.get("response"):
-                raise ValueError(f"Dataset line {line_no} is missing 'instruction' or 'response'.")
-            records.append(item)
-
+    """Load, clean, deduplicate, and validate JSONL instruction-tuning samples."""
+    prep = prepare_instruction_dataset(input_path=jsonl_path, output_path=None)
+    records = list(prep["records"])
     if len(records) < 4:
-        raise ValueError("Dataset must contain at least 4 examples for train/validation splitting.")
+        raise ValueError("Dataset must contain at least 4 valid examples for train/validation splitting.")
     return records
 
 
@@ -119,9 +107,9 @@ def format_example_text(record: dict[str, Any], tokenizer: Any = None) -> str:
 
 
 def infer_lora_target_modules(model: Any) -> list[str]:
-    """Select attention projection modules present in the loaded transformer architecture."""
+    """Select attention + MLP projection modules present in the loaded transformer architecture."""
     module_names = {name.split(".")[-1] for name, _ in model.named_modules()}
-    preferred = ["q_proj", "k_proj", "v_proj", "o_proj"]
+    preferred = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     found = [m for m in preferred if m in module_names]
     if found:
         return found
@@ -217,17 +205,17 @@ def train_lora_adapter(
     dataset_path: Path | str = DEFAULT_DATASET_PATH,
     adapter_output_dir: Path | str = DEFAULT_ADAPTER_DIR,
     outputs_dir: Path | str = DEFAULT_OUTPUTS_DIR,
-    epochs: float = 1.0,
+    epochs: float = 3.0,
     max_steps: int = -1,
-    batch_size: int = 1,
-    grad_accum_steps: int = 2,
-    max_length: int = 384,
+    batch_size: int = 2,
+    grad_accum_steps: int = 4,
+    max_length: int = 512,
     learning_rate: float = 2e-4,
-    lora_r: int = 8,
-    lora_alpha: int = 16,
+    lora_r: int = 16,
+    lora_alpha: int = 32,
     local_files_only: bool = False,
 ) -> dict[str, Any]:
-    """Run LoRA/QLoRA SFT training on the instruction dataset and save adapter + loss metrics."""
+    """Run reproducible LoRA/QLoRA SFT training on the instruction dataset and save best adapter + metrics."""
     from datasets import Dataset
     from peft import LoraConfig, TaskType, prepare_model_for_kbit_training
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -272,10 +260,10 @@ def train_lora_adapter(
         )
         model_kwargs["device_map"] = "auto"
     elif hw["cuda_available"]:
-        model_kwargs["torch_dtype"] = torch.bfloat16 if hw["bf16_supported"] else torch.float16
+        model_kwargs["dtype"] = torch.bfloat16 if hw["bf16_supported"] else torch.float16
         model_kwargs["device_map"] = "auto"
     else:
-        model_kwargs["torch_dtype"] = torch.float32
+        model_kwargs["dtype"] = torch.float32
 
     model = AutoModelForCausalLM.from_pretrained(base_model_name, **model_kwargs)
     if hw["use_qlora"]:
@@ -291,6 +279,8 @@ def train_lora_adapter(
         target_modules=target_modules,
     )
 
+    step_mode = max_steps > 0
+    eval_steps_val = max(1, max_steps // 2) if step_mode else None
     sft_args = SFTConfig(
         output_dir=str(checkpoints_dir),
         num_train_epochs=epochs,
@@ -299,11 +289,18 @@ def train_lora_adapter(
         per_device_eval_batch_size=batch_size,
         gradient_accumulation_steps=grad_accum_steps,
         learning_rate=learning_rate,
+        lr_scheduler_type="cosine",
+        warmup_ratio=0.1,
         logging_strategy="steps",
         logging_steps=1,
-        eval_strategy="steps" if max_steps > 0 else "epoch",
-        eval_steps=max(1, max_steps // 2) if max_steps > 0 else None,
-        save_strategy="no",
+        eval_strategy="steps" if step_mode else "epoch",
+        eval_steps=eval_steps_val,
+        save_strategy="steps" if step_mode else "epoch",
+        save_steps=eval_steps_val,
+        save_total_limit=2,
+        load_best_model_at_end=True,
+        metric_for_best_model="eval_loss",
+        greater_is_better=False,
         report_to=[],
         use_cpu=not hw["cuda_available"],
         fp16=hw["cuda_available"] and not hw["bf16_supported"],
@@ -312,6 +309,7 @@ def train_lora_adapter(
         max_length=max_length,
         packing=False,
         seed=42,
+        data_seed=42,
     )
 
     trainer = SFTTrainer(
@@ -326,7 +324,7 @@ def train_lora_adapter(
     train_output = trainer.train()
     eval_metrics = trainer.evaluate()
 
-    # Save LoRA adapter weights, adapter_config.json, and tokenizer metadata locally
+    # Save best LoRA adapter weights, adapter_config.json, and tokenizer metadata locally
     trainer.model.save_pretrained(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))
 
@@ -378,13 +376,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", default=str(DEFAULT_DATASET_PATH), help="Path to JSONL instruction dataset.")
     parser.add_argument("--output-dir", default=str(DEFAULT_ADAPTER_DIR), help="Directory to save PEFT LoRA adapter.")
     parser.add_argument("--outputs-dir", default=str(DEFAULT_OUTPUTS_DIR), help="Directory for loss curve & metrics.")
-    parser.add_argument("--epochs", type=float, default=1.0, help="Number of training epochs.")
+    parser.add_argument("--epochs", type=float, default=3.0, help="Number of training epochs.")
     parser.add_argument("--max-steps", type=int, default=-1, help="Optional step limit (-1 runs full epochs).")
-    parser.add_argument("--batch-size", type=int, default=1, help="Per-device batch size.")
-    parser.add_argument("--grad-accum", type=int, default=2, help="Gradient accumulation steps.")
-    parser.add_argument("--max-length", type=int, default=384, help="Max token sequence length.")
+    parser.add_argument("--batch-size", type=int, default=2, help="Per-device batch size.")
+    parser.add_argument("--grad-accum", type=int, default=4, help="Gradient accumulation steps.")
+    parser.add_argument("--max-length", type=int, default=512, help="Max token sequence length.")
     parser.add_argument("--lr", type=float, default=2e-4, help="Learning rate.")
-    parser.add_argument("--lora-r", type=int, default=8, help="LoRA rank r.")
+    parser.add_argument("--lora-r", type=int, default=16, help="LoRA rank r.")
+    parser.add_argument("--lora-alpha", type=int, default=32, help="LoRA alpha.")
     parser.add_argument("--local-files-only", action="store_true", help="Load base model from local cache only.")
     return parser.parse_args()
 
@@ -404,6 +403,7 @@ if __name__ == "__main__":
         max_length=args.max_length,
         learning_rate=args.lr,
         lora_r=args.lora_r,
+        lora_alpha=args.lora_alpha,
         local_files_only=args.local_files_only,
     )
     print(json.dumps({k: v for k, v in summary.items() if k != "log_history"}, indent=2))

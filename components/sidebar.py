@@ -1,4 +1,4 @@
-"""Sidebar navigation, branding, active project selector, and status indicator."""
+"""Sidebar navigation, branding, active project selector, user badge, and system readiness."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ import streamlit as st
 from components.auth_ui import get_user_initials, logout_user
 
 PAGES = [
-    ("Dashboard", "🏠 Dashboard"),
-    ("My Research Library", "📚 My Research Library"),
-    ("AI Research Chat", "💬 AI Research Chat"),
-    ("Paper Summarizer", "📝 Paper Summarizer"),
-    ("Paper Comparison", "⚖️ Paper Comparison"),
-    ("Research Gap Finder", "🔭 Research Gap Finder"),
-    ("Saved Research", "🔖 Saved Research"),
-    ("Reports & Exports", "📄 Reports & Exports"),
-    ("RAG Evaluation", "📊 RAG Evaluation"),
-    ("Settings", "⚙️ Settings"),
+    ("Dashboard", "Dashboard"),
+    ("My Research Library", "My Research Library"),
+    ("AI Research Chat", "AI Research Chat"),
+    ("Paper Summarizer", "Paper Summarizer"),
+    ("Paper Comparison", "Paper Comparison"),
+    ("Research Gap Finder", "Research Gap Finder"),
+    ("Saved Research", "Saved Research"),
+    ("Reports & Exports", "Reports & Exports"),
+    ("RAG Evaluation", "RAG Evaluation"),
+    ("Settings", "Settings"),
 ]
 
 
@@ -65,7 +65,7 @@ def render_sidebar(
                 """,
                 unsafe_allow_html=True,
             )
-            if st.button("🚪 Logout", key="sidebar_logout_btn", use_container_width=True):
+            if st.button("Logout", key="sidebar_logout_btn", use_container_width=True):
                 logout_user()
                 st.rerun()
             st.divider()
@@ -120,27 +120,17 @@ def render_sidebar(
         # System Readiness Indicators
         st.caption("System Status")
         info = llm_info or {}
-        active_provider = info.get("provider", "")
-        mode_label = info.get("mode", "LLM Provider")
         model_label = info.get("model", "")
-
         if llm_configured:
-            if active_provider == "local":
-                badge_txt = "Local LoRA Ready" if info.get("adapter_ready") == "yes" else "Local LLM Ready"
-                st.success(badge_txt, icon="🧠")
-                if model_label:
-                    st.caption(f"Model: `{model_label}`")
-            elif active_provider == "cloud":
-                st.success("Cloud Fallback Ready", icon="☁️")
-                if model_label:
-                    st.caption(f"Endpoint: `{model_label}`")
-            else:
-                st.success(f"{mode_label}: Connected", icon="✅")
+            badge_txt = "Local LoRA Ready" if info.get("adapter_ready") == "yes" else "Local LLM Ready"
+            st.success(badge_txt)
+            if model_label:
+                st.caption(f"Model: `{model_label}`")
         else:
-            st.warning("LLM Backend: Setup in Settings", icon="⚠️")
+            st.warning("Local Model Setup Required (see Settings)")
 
         if tesseract_available:
-            st.info("OCR Engine: Tesseract ready", icon="🔍")
+            st.info("OCR Engine: Tesseract ready")
         else:
             st.caption("OCR Engine: Tesseract not found (digital PDFs work normally)")
 

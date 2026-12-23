@@ -244,4 +244,4 @@ def test_clean_verification_claim_text_and_insufficient_evidence_ui_hiding(tmp_p
     expander_labels = [e.label for e in at.expander]
     button_labels = [b.label for b in at.button]
     assert not any("Source Citations & Retrieved Passages" in lbl for lbl in expander_labels)
-    assert "🔖 Bookmark Answer" not in button_labels
+    assert "Bookmark Answer" not in button_labels

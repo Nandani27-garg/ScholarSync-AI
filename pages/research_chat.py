@@ -37,7 +37,7 @@ def render(ctx: dict[str, Any]) -> None:
     active_project_id = ctx["active_project_id"]
     cfg = ctx.get("config") or get_config()
 
-    st.header("💬 AI Research Chat & Semantic Search")
+    st.header("AI Research Chat & Semantic Search")
 
     indexed_docs = db.list_documents(project_id=active_project_id, status="indexed")
     if not indexed_docs:
@@ -80,14 +80,25 @@ def render(ctx: dict[str, Any]) -> None:
                 key="chat_retrieval_mode",
             )
             retrieval_mode = "hybrid" if "Hybrid" in retrieval_mode_label else "dense"
+            use_reranker = st.checkbox(
+                "Cross-Encoder Reranking",
+                value=bool(
+                    st.session_state.get("runtime_enable_reranker")
+                    if st.session_state.get("runtime_enable_reranker") is not None
+                    else cfg.enable_reranker
+                ),
+                key="chat_enable_reranker",
+                help="Reranks top candidates using ms-marco-MiniLM-L-6-v2 when available locally.",
+            )
 
     if not llm_service.is_configured():
+        err_note = llm_service.get_readiness_error() if hasattr(llm_service, "get_readiness_error") else ""
         st.info(
-            "LLM generation is not active in the current mode yet. Semantic Search works offline, and you can "
-            "configure Local Fine-Tuned Mode or Cloud Lightweight Fallback (HF_TOKEN) in Settings."
+            (err_note + " ") if err_note else ""
+            + "Direct Semantic Search works offline; configure your local model in Settings to generate answers."
         )
 
-    tab_chat, tab_search = st.tabs(["🤖 RAG Research Chatbot", "🔎 Direct Semantic Search"])
+    tab_chat, tab_search = st.tabs(["RAG Research Chatbot", "Direct Semantic Search"])
 
     # ==================================================================
     # TAB 1: Conversational RAG Research Assistant
@@ -132,7 +143,7 @@ def render(ctx: dict[str, Any]) -> None:
             )
             st.session_state["active_chat_session_id"] = sess_options[chosen_sess_label]
         with sess_bar2:
-            if st.button("➕ New Chat", use_container_width=True):
+            if st.button("New Chat", use_container_width=True):
                 new_id = db.create_chat_session(
                     title="New Research Chat",
                     project_id=active_project_id,
@@ -141,11 +152,11 @@ def render(ctx: dict[str, Any]) -> None:
                 st.session_state["active_chat_session_id"] = new_id
                 st.rerun()
         with sess_bar3:
-            if st.button("🧹 Clear Chat", use_container_width=True):
+            if st.button("Clear Chat", use_container_width=True):
                 db.clear_chat_messages(st.session_state["active_chat_session_id"])
                 st.rerun()
         with sess_bar4:
-            if st.button("🗑️ Delete Chat", use_container_width=True):
+            if st.button("Delete Chat", use_container_width=True):
                 db.delete_chat_session(st.session_state["active_chat_session_id"])
                 st.session_state.pop("active_chat_session_id", None)
                 st.rerun()
@@ -179,7 +190,7 @@ def render(ctx: dict[str, Any]) -> None:
                             key_prefix=f"hist_{msg['id']}",
                         )
                     if not is_insufficient:
-                        if st.button("🔖 Bookmark Answer", key=f"bm_btn_{msg['id']}"):
+                        if st.button("Bookmark Answer", key=f"bm_btn_{msg['id']}"):
                             chat_service.bookmark_answer(
                                 answer=msg["content"],
                                 question=last_user_q,
@@ -204,6 +215,7 @@ def render(ctx: dict[str, Any]) -> None:
                         document_ids=selected_doc_ids,
                         project_id=active_project_id,
                         retrieval_mode=retrieval_mode,
+                        use_reranker=use_reranker,
                     )
                 st.markdown(rag_ans.answer)
                 st.caption(
@@ -245,9 +257,14 @@ def render(ctx: dict[str, Any]) -> None:
                     query=sem_query,
                     top_k=top_k,
                     document_ids=selected_doc_ids,
+                    project_id=active_project_id,
                     mode=retrieval_mode,
+                    use_reranker=use_reranker,
                 )
-                st.success(f"Found {len(res.chunks)} passage(s) via {res.retrieval_mode} retrieval in {res.latency_ms} ms.")
+                rerank_tag = " + Cross-Encoder Reranker" if getattr(res, "reranked", False) else ""
+                st.success(
+                    f"Found {len(res.chunks)} unique passage(s) via {res.retrieval_mode}{rerank_tag} in {res.latency_ms} ms."
+                )
                 for i, chunk in enumerate(res.chunks, start=1):
                     with st.expander(
                         f"[{i}] {chunk.document_name} — Page {chunk.page_number} | Cosine Similarity: {chunk.similarity:.4f}",

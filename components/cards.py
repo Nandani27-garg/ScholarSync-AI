@@ -32,12 +32,15 @@ def render_metric_card(label: str, value: str | int, subtext: str = "") -> None:
     )
 
 
-def render_feature_card(icon: str, title: str, description: str) -> None:
+def render_feature_card(tag: str, title: str, description: str) -> None:
+    tag_clean = (tag or "").strip()
+    tag_html = f'<div class="ss-metric-label" style="margin-bottom:0.25rem;">{html.escape(tag_clean)}</div>' if tag_clean else ""
     st.markdown(
         f"""
         <div class="ss-card">
-            <div style="font-size:1.35rem; margin-bottom:0.35rem;">{icon} <strong>{html.escape(title)}</strong></div>
-            <div style="font-size:0.9rem; opacity:0.86; line-height:1.45;">{html.escape(description)}</div>
+            {tag_html}
+            <div style="font-size:1.05rem; margin-bottom:0.3rem;"><strong>{html.escape(title)}</strong></div>
+            <div style="font-size:0.88rem; opacity:0.86; line-height:1.45;">{html.escape(description)}</div>
         </div>
         """,
         unsafe_allow_html=True,
