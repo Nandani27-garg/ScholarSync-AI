@@ -170,6 +170,17 @@ def test_cloud_fallback_to_base_qwen_when_adapter_endpoint_unavailable():
     assert seen_targets == ["nandani27/custom-adapter", "Qwen/Qwen2.5-1.5B-Instruct"]
 
 
+def test_classify_api_error_ignores_hex_request_id_digits():
+    from services.llm_service import _classify_api_error
+
+    err = RuntimeError(
+        "(Request ID: Root=1-6b2ce5e7-267b11d34688f4015d466791;1cdb477d) "
+        "The requested model 'Qwen/Qwen2.5-1.5B-Instruct' is not supported by any provider."
+    )
+    err_type, _ = _classify_api_error(err)
+    assert err_type == "model_not_found"
+
+
 def test_hybrid_auto_mode_switches_to_cloud_on_low_ram(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("services.llm_service.detect_low_ram_or_cloud_env", lambda: True)
     cfg = replace(

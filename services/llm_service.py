@@ -54,24 +54,34 @@ def _classify_api_error(exc: Exception) -> tuple[str, str]:
         "[REDACTED]",
         msg,
     )
-    lower = msg.lower()
+    # Strip Hugging Face hex Request IDs so substrings like '401'/'403' in UUIDs don't trigger false status matches
+    msg_no_req_id = re.sub(r"\(Request ID:\s*[^)]+\)", "", msg, flags=re.IGNORECASE)
+    lower = msg_no_req_id.lower()
     if (
         "unauthorized" in lower
-        or "401" in lower
-        or "403" in lower
+        or re.search(r"\b(?:401|403)\b", lower)
         or "forbidden" in lower
         or ("invalid" in lower and "token" in lower)
     ):
         return "invalid_key", "HF_TOKEN appears invalid or unauthorized. Verify HF_TOKEN in Streamlit st.secrets or Settings."
-    if "404" in lower or "not_found" in lower or "not found" in lower or "does not exist" in lower or "not supported" in lower:
-        return "model_not_found", f"Requested model or endpoint is unavailable ({msg[:180]})."
-    if "503" in lower or "unavailable" in lower or "loading" in lower or "502" in lower or "504" in lower or "500" in lower:
+    if re.search(r"\b402\b", lower) or "payment required" in lower or "credits" in lower:
+        return "rate_limit", "Hugging Face Inference Provider credits/quota exhausted (402 Payment Required)."
+    if (
+        re.search(r"\b404\b", lower)
+        or "not_found" in lower
+        or "not found" in lower
+        or "does not exist" in lower
+        or "not supported" in lower
+        or "model_not_supported" in lower
+    ):
+        return "model_not_found", f"Requested model or endpoint is unavailable ({msg_no_req_id.strip()[:180]})."
+    if re.search(r"\b(?:500|502|503|504)\b", lower) or "unavailable" in lower or "loading" in lower:
         return "unavailable", "Hugging Face inference service is temporarily unavailable or warming up (503). Retrying."
-    if "429" in lower or "rate limit" in lower or "quota" in lower:
+    if re.search(r"\b429\b", lower) or "rate limit" in lower or "quota" in lower:
         return "rate_limit", "Hugging Face inference rate limit reached (429). Retrying with backoff."
     if "timeout" in lower or "timed out" in lower:
         return "timeout", "Hugging Face inference request timed out. Retrying."
-    return "api_error", f"Cloud inference failed: {msg[:260]}"
+    return "api_error", f"Cloud inference failed: {msg_no_req_id.strip()[:260]}"
 
 
 def detect_low_ram_or_cloud_env() -> bool:
@@ -125,6 +135,20 @@ def is_hf_model_cached(model_name: str) -> bool:
 
         cached = try_to_load_from_cache(repo_id=model_name, filename="config.json")
         return isinstance(cached, str) and Path(cached).exists()
+    except Exception:
+        return False
+
+
+def is_hf_repo_available(repo_id: str, token: str = "") -> bool:
+    """Verify via Hugging Face Hub API whether a model/adapter repository exists remotely."""
+    clean_repo = (repo_id or "").strip()
+    if not clean_repo or "/" not in clean_repo:
+        return False
+    try:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=token.strip() or None)
+        return bool(api.repo_exists(clean_repo, repo_type="model"))
     except Exception:
         return False
 
