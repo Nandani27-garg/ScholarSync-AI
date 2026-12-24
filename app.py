@@ -43,17 +43,26 @@ def _get_shared_ml_resources():
     cfg = get_config()
     embedding_manager = EmbeddingManager(cfg.embedding_model, local_files_only=cfg.local_files_only)
     ocr_processor = OCRProcessor()
-    auth_manager = AuthManager(cfg.auth_db_path)
+    auth_manager = AuthManager(db_path=cfg.auth_db_path, database_url=cfg.database_url)
     return embedding_manager, ocr_processor, auth_manager
 
 
 @st.cache_resource
 def _get_user_storage(user_id: int):
     user_cfg = get_user_config(user_id)
-    db = DatabaseManager(user_cfg.db_path)
+    db = DatabaseManager(
+        db_path=user_cfg.db_path,
+        database_url=user_cfg.database_url,
+        user_id=user_id,
+    )
     vector_store = VectorStore(
         persist_dir=user_cfg.chroma_dir,
         collection_name=user_cfg.chroma_collection,
+        backend=user_cfg.vector_store_backend,
+        database_url=user_cfg.pgvector_url,
+        table_name=user_cfg.pgvector_table,
+        embedding_dim=user_cfg.embedding_dim,
+        user_id=user_id,
     )
     return db, vector_store
 

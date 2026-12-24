@@ -38,10 +38,7 @@ class CitationManager:
         doc = self.db.get_document(document_id)
         if not doc:
             return ""
-        extracted_path = doc.get("extracted_text_path") or ""
-        if not extracted_path or not Path(extracted_path).exists():
-            return ""
-        pages = PDFProcessor.load_extracted_pages(extracted_path)
+        pages = PDFProcessor.load_pages_for_document(doc)
         for p in pages:
             if p.page_number == page_number:
                 return p.text

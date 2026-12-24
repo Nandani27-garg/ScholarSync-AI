@@ -31,7 +31,7 @@ def render(ctx: dict[str, Any]) -> None:
     doc = doc_map[selected_label]
 
     summarizer = PaperSummarizer(llm_service=llm_service)
-    pages = PDFProcessor.load_extracted_pages(doc.get("extracted_text_path") or "")
+    pages = PDFProcessor.load_pages_for_document(doc)
     detected_sections, used_fallback = summarizer.detect_sections(pages)
 
     with st.expander(

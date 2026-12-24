@@ -133,11 +133,27 @@ class AppConfig:
 
     # Embedding, Reranking & Vector Store Settings
     embedding_model: str = field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2").strip())
+    embedding_dim: int = field(default_factory=lambda: int(os.getenv("EMBEDDING_DIM", "384")))
     chroma_collection: str = "scholarsync_chunks"
     enable_reranker: bool = field(default_factory=lambda: _parse_bool_env("ENABLE_RERANKER", default=False))
     reranker_model: str = field(
         default_factory=lambda: os.getenv("RERANKER_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2").strip()
     )
+
+    # Persistent Cloud Database & Vector Storage (Optional Supabase Postgres + pgvector; SQLite/ChromaDB fallback)
+    database_url: str = field(
+        default_factory=lambda: _read_secret_or_env("DATABASE_URL", "SUPABASE_DB_URL", default="")
+    )
+    vector_store_backend: str = field(
+        default_factory=lambda: _read_secret_or_env("VECTOR_STORE_BACKEND", default="auto").lower()
+    )
+    pgvector_url: str = field(
+        default_factory=lambda: _read_secret_or_env("PGVECTOR_URL", "DATABASE_URL", "SUPABASE_DB_URL", default="")
+    )
+    pgvector_table: str = field(
+        default_factory=lambda: _read_secret_or_env("PGVECTOR_TABLE", default="document_chunks")
+    )
+    workspace_user_id: int = 1
 
     # Chunking & retrieval defaults
     chunk_size: int = field(default_factory=lambda: int(os.getenv("CHUNK_SIZE", "1000")))
@@ -176,6 +192,7 @@ class AppConfig:
             evaluations_dir=user_dir / "evaluations",
             db_path=user_dir / "scholarsync.db",
             chroma_collection=f"scholarsync_user_{uid}",
+            workspace_user_id=uid,
         )
         scoped.ensure_directories()
         return scoped

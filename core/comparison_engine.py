@@ -84,8 +84,7 @@ class ComparisonEngine:
     @staticmethod
     def _build_paper_digest(doc_record: dict[str, Any], max_chars: int = 11000) -> str:
         name = doc_record["original_filename"]
-        extracted_path = doc_record.get("extracted_text_path") or ""
-        pages = PDFProcessor.load_extracted_pages(extracted_path) if extracted_path else []
+        pages = PDFProcessor.load_pages_for_document(doc_record)
         if not pages:
             return f"=== PAPER: {name} ===\nNo extracted text available."
 

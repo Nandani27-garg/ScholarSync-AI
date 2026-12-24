@@ -210,9 +210,9 @@ def render(ctx: dict[str, Any]) -> None:
 
             # Extracted text verification / debugging viewer
             extracted_path = doc.get("extracted_text_path") or ""
-            if extracted_path:
+            if extracted_path or doc.get("pages_json"):
                 if st.checkbox("Inspect Extracted Page Text (Debug / Verification)", key=f"inspect_{doc_id}"):
-                    pages = PDFProcessor.load_extracted_pages(extracted_path)
+                    pages = PDFProcessor.load_pages_for_document(doc)
                     if not pages:
                         st.warning("No extracted page data found.")
                     else:

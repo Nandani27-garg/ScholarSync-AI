@@ -761,3 +761,27 @@ class PDFProcessor:
             return []
         data = json.loads(path.read_text(encoding="utf-8"))
         return [PageText(**p) for p in data.get("pages", [])]
+
+    @staticmethod
+    def serialize_pages_json(pages: list[PageText]) -> str:
+        """Serialize extracted page texts cleanly for database persistence."""
+        return json.dumps([asdict(p) for p in pages], ensure_ascii=False)
+
+    @classmethod
+    def load_pages_for_document(cls, doc_record: dict[str, Any]) -> list[PageText]:
+        """Load extracted pages from disk JSON first, falling back to DB-stored pages_json."""
+        extracted_path = doc_record.get("extracted_text_path") or ""
+        if extracted_path:
+            disk_pages = cls.load_extracted_pages(extracted_path)
+            if disk_pages:
+                return disk_pages
+        raw_pages = doc_record.get("pages_json") or ""
+        if raw_pages:
+            try:
+                parsed = json.loads(raw_pages)
+                items = parsed.get("pages", parsed) if isinstance(parsed, dict) else parsed
+                if isinstance(items, list):
+                    return [PageText(**p) for p in items]
+            except Exception:
+                return []
+        return []

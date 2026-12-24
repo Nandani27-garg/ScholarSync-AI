@@ -42,7 +42,11 @@ class DocumentService:
     ) -> None:
         self.config = config or get_config()
         self.config.ensure_directories()
-        self.db = db or DatabaseManager(self.config.db_path)
+        self.db = db or DatabaseManager(
+            self.config.db_path,
+            database_url=self.config.database_url,
+            user_id=self.config.workspace_user_id,
+        )
         has_custom_mock = bool(llm_service is not None and getattr(llm_service, "_custom_provider", None) is not None)
         meta_llm = llm_service if (has_custom_mock or getattr(self.config, "llm_metadata_extraction", False)) else None
         self.pdf_processor = pdf_processor or PDFProcessor(llm_service=meta_llm)
@@ -54,6 +58,11 @@ class DocumentService:
         self.vector_store = vector_store or VectorStore(
             persist_dir=self.config.chroma_dir,
             collection_name=self.config.chroma_collection,
+            backend=self.config.vector_store_backend,
+            database_url=self.config.pgvector_url,
+            table_name=self.config.pgvector_table,
+            embedding_dim=self.config.embedding_dim,
+            user_id=self.config.workspace_user_id,
         )
 
     def ingest_pdf_bytes(
@@ -128,6 +137,7 @@ class DocumentService:
             extracted = self.pdf_processor.extract(pdf_path, force_ocr=force_ocr)
             extracted_json_path = self.config.processed_dir / f"doc_{doc_id}_pages.json"
             self.pdf_processor.save_extracted_pages(extracted, extracted_json_path)
+            pages_json_blob = self.pdf_processor.serialize_pages_json(extracted.pages)
 
             _progress(f"Chunking pages for {original_filename}...", 0.55)
             chunks = self.chunker.chunk_pages(
@@ -160,7 +170,7 @@ class DocumentService:
             _progress(f"Generating embeddings for {len(chunks)} chunks...", 0.75)
             embeddings = self.embedding_manager.embed_texts([c.text for c in chunks])
 
-            _progress(f"Indexing {len(chunks)} chunks into ChromaDB...", 0.9)
+            _progress(f"Indexing {len(chunks)} chunks into vector store...", 0.9)
             self.vector_store.add_chunks(chunks, embeddings)
 
             self.db.update_document_processing(
@@ -175,6 +185,7 @@ class DocumentService:
                 publication_year=extracted.publication_year,
                 abstract=extracted.abstract,
                 extracted_text_path=str(extracted_json_path),
+                pages_json=pages_json_blob,
             )
             _progress("Completed!", 1.0)
             return {

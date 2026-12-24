@@ -1,4 +1,4 @@
-"""Multi-user authentication manager for ScholarSync AI (SQLite + PBKDF2-HMAC-SHA256 + Rate Limiting)."""
+"""Multi-user authentication manager for ScholarSync AI (PostgreSQL / SQLite + PBKDF2-HMAC-SHA256)."""
 
 from __future__ import annotations
 
@@ -8,15 +8,21 @@ import os
 import re
 import secrets
 import shutil
-import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from config import get_config
+from database.backend import (
+    UnifiedConnection,
+    is_postgres_url,
+    is_unique_violation,
+    open_db_connection,
+    sanitize_db_url,
+)
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _HASH_ALGORITHM = "pbkdf2_sha256"
@@ -62,53 +68,84 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 class AuthManager:
-    """Manages user registration, rate-limited authentication, and isolated guest sessions in SQLite."""
+    """Manages user registration, rate-limited authentication, and isolated guest sessions in Postgres or SQLite."""
 
-    def __init__(self, db_path: Optional[Path | str] = None) -> None:
+    def __init__(
+        self,
+        db_path: Optional[Path | str] = None,
+        database_url: Optional[str] = None,
+        connection_factory: Optional[Callable[[], Any]] = None,
+    ) -> None:
         cfg = get_config()
+        resolved_url = cfg.database_url if (database_url is None and db_path is None) else (database_url or "")
+        self.database_url = resolved_url.strip()
+        self.connection_factory = connection_factory
+        self.backend = "postgres" if (connection_factory is not None or is_postgres_url(self.database_url)) else "sqlite"
         self.db_path = Path(db_path) if db_path else cfg.auth_db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.backend == "sqlite":
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._like_op = "ILIKE" if self.backend == "postgres" else "LIKE"
         self._init_schema()
 
+    def get_backend_summary(self) -> str:
+        if self.backend == "postgres":
+            return f"PostgreSQL ({sanitize_db_url(self.database_url) or 'custom'})"
+        return f"SQLite ({self.db_path})"
+
     @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA synchronous = NORMAL;")
-        conn.execute("PRAGMA busy_timeout = 15000;")
-        try:
+    def connection(self) -> Iterator[UnifiedConnection]:
+        with open_db_connection(
+            backend=self.backend,
+            db_path=self.db_path,
+            database_url=self.database_url,
+            foreign_keys=False,
+            connection_factory=self.connection_factory,
+        ) as conn:
             yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def _init_schema(self) -> None:
         with self.connection() as conn:
-            conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    full_name TEXT NOT NULL,
-                    email TEXT NOT NULL UNIQUE,
-                    password_hash TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+            if self.backend == "postgres":
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id SERIAL PRIMARY KEY,
+                        full_name TEXT NOT NULL,
+                        email TEXT NOT NULL UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
 
-                CREATE TABLE IF NOT EXISTS login_attempts (
-                    email TEXT PRIMARY KEY,
-                    failed_count INTEGER NOT NULL DEFAULT 0,
-                    locked_until REAL NOT NULL DEFAULT 0.0
-                );
-                """
-            )
+                    CREATE TABLE IF NOT EXISTS login_attempts (
+                        email TEXT PRIMARY KEY,
+                        failed_count INTEGER NOT NULL DEFAULT 0,
+                        locked_until DOUBLE PRECISION NOT NULL DEFAULT 0.0
+                    );
+                    """
+                )
+            else:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        full_name TEXT NOT NULL,
+                        email TEXT NOT NULL UNIQUE,
+                        password_hash TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+
+                    CREATE TABLE IF NOT EXISTS login_attempts (
+                        email TEXT PRIMARY KEY,
+                        failed_count INTEGER NOT NULL DEFAULT 0,
+                        locked_until REAL NOT NULL DEFAULT 0.0
+                    );
+                    """
+                )
 
     @staticmethod
-    def _row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_user(row: Any) -> dict[str, Any]:
         email = str(row["email"])
         return {
             "user_id": int(row["id"]),
@@ -161,13 +198,14 @@ class AuthManager:
         now = _utc_now()
         try:
             with self.connection() as conn:
-                cur = conn.execute(
+                user_id = conn.insert(
                     "INSERT INTO users (full_name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
                     (clean_name, clean_email, pw_hash, now),
                 )
-                user_id = int(cur.lastrowid)
-        except sqlite3.IntegrityError:
-            return {"success": False, "error": "An account with this email already exists."}
+        except Exception as exc:
+            if is_unique_violation(exc):
+                return {"success": False, "error": "An account with this email already exists."}
+            raise
 
         user = {
             "user_id": user_id,
@@ -232,11 +270,10 @@ class AuthManager:
         now = _utc_now()
 
         with self.connection() as conn:
-            cur = conn.execute(
+            user_id = conn.insert(
                 "INSERT INTO users (full_name, email, password_hash, created_at) VALUES (?, ?, ?, ?)",
                 (guest_name, guest_email, pw_hash, now),
             )
-            user_id = int(cur.lastrowid)
 
         user = {
             "user_id": user_id,
@@ -260,7 +297,7 @@ class AuthManager:
         removed = 0
         with self.connection() as conn:
             rows = conn.execute(
-                "SELECT id FROM users WHERE email LIKE '%@demo.scholarsync.local' AND created_at < ?",
+                f"SELECT id FROM users WHERE email {self._like_op} '%@demo.scholarsync.local' AND created_at < ?",
                 (cutoff,),
             ).fetchall()
             guest_ids = [int(r["id"]) for r in rows]

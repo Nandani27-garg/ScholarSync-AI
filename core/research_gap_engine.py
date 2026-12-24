@@ -106,8 +106,7 @@ class ResearchGapEngine:
         blocks: list[str] = []
         for doc in documents:
             name = doc["original_filename"]
-            extracted_path = doc.get("extracted_text_path") or ""
-            pages = PDFProcessor.load_extracted_pages(extracted_path) if extracted_path else []
+            pages = PDFProcessor.load_pages_for_document(doc)
             if not pages:
                 blocks.append(f"=== PAPER: {name} ===\nNo extracted text available.")
                 continue

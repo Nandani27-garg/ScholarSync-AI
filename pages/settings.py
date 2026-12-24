@@ -227,20 +227,35 @@ def render(ctx: dict[str, Any]) -> None:
         if current_user:
             st.markdown(f"**Workspace User:** `{current_user.get('email', '')}` (`user_{current_user.get('user_id', '')}`)")
         st.markdown(f"**Workspace Data Root:** `{cfg.data_dir}`")
-        st.markdown(f"**SQLite Database:** `{cfg.db_path}`")
-        st.markdown(f"**ChromaDB Collection:** `{cfg.chroma_dir}` (`{cfg.chroma_collection}`, `{vector_store.count()}` chunks)")
+        db_summary = db.get_backend_summary() if hasattr(db, "get_backend_summary") else f"SQLite ({cfg.db_path})"
+        vs_summary = (
+            vector_store.get_backend_summary()
+            if hasattr(vector_store, "get_backend_summary")
+            else f"ChromaDB ({cfg.chroma_dir})"
+        )
+        st.markdown(f"**Database Backend:** `{db_summary}`")
+        st.markdown(
+            f"**Vector Store Backend:** `{vs_summary}` "
+            f"(Collection: `{cfg.chroma_collection}`, `{vector_store.count()}` chunks)"
+        )
         tess_ok = ocr_processor.is_available()
         tess_path = ocr_processor.resolve_cmd() if hasattr(ocr_processor, "resolve_cmd") else cfg.tesseract_cmd
         st.markdown(
             f"**Tesseract OCR:** `{'Detected (' + (tess_path or 'PATH') + ')' if tess_ok else 'Not Detected'}`"
         )
 
-    st.info(
-        "Storage & Deployment Note: On local PCs or mounted persistent volumes (`SCHOLARSYNC_DATA_DIR`), "
-        "SQLite databases, uploaded PDFs, and ChromaDB persist across restarts. On Streamlit Community Cloud, "
-        "local container disk is ephemeral (resets on app reboot/redeploy), and Cloud Fallback Mode uses `HF_TOKEN` "
-        "in `st.secrets` to stay within the 1 GB RAM container limit."
-    )
+    if getattr(db, "backend", "sqlite") == "postgres":
+        st.success(
+            "Persistent Cloud Storage active: user accounts, workspace metadata, and vector embeddings "
+            "persist in remote PostgreSQL / pgvector across Streamlit Community Cloud restarts."
+        )
+    else:
+        st.info(
+            "Storage & Deployment Note: Local SQLite + ChromaDB fallback is active. On local PCs or mounted "
+            "volumes (`SCHOLARSYNC_DATA_DIR`), data persists across restarts. For persistent storage on Streamlit "
+            "Community Cloud, configure `DATABASE_URL` (Supabase Postgres) and `VECTOR_STORE_BACKEND=pgvector` "
+            "in `st.secrets`."
+        )
 
     st.divider()
     st.subheader("Library Maintenance")
