@@ -53,11 +53,15 @@ def render(ctx: dict[str, Any]) -> None:
 
     if readiness_err:
         st.error(readiness_err)
+    elif info.get("provider") == "gemini":
+        st.info(
+            f"Cloud Fallback Mode (Gemini) active using `{info.get('model')}` via `google-genai` "
+            "to power RAG QA, summaries, and comparisons reliably within Streamlit Cloud's 1 GB RAM limit."
+        )
     elif low_ram or info.get("provider") == "hf_cloud":
         st.info(
-            "Cloud Lightweight Fallback Mode active: queries route via Hugging Face Inference API "
-            "(gracefully falling back to `Qwen/Qwen2.5-1.5B-Instruct` when no custom endpoint is hosted) "
-            "to keep Streamlit Cloud memory well under 1 GB RAM."
+            "Cloud Lightweight Fallback Mode (Hugging Face) active: queries route via Hugging Face "
+            "Inference API / custom endpoint to keep Streamlit Cloud memory well under 1 GB RAM."
         )
     elif adapter_ok:
         st.success(
@@ -140,10 +144,28 @@ def render(ctx: dict[str, Any]) -> None:
             )
 
         st.markdown("#### Cloud Lightweight Fallback (Streamlit Community Cloud Safe)")
+        if getattr(cfg, "gemini_api_key", "") and not st.session_state.get("runtime_gemini_api_key"):
+            st.caption("GEMINI_API_KEY detected automatically from st.secrets / environment (primary cloud fallback).")
+        gemini_key_input = st.text_input(
+            "Gemini API Key (GEMINI_API_KEY — primary cloud fallback, optional override)",
+            value=st.session_state.get("runtime_gemini_api_key", "") or "",
+            type="password",
+            placeholder="Leave blank to use GEMINI_API_KEY from st.secrets or .env",
+        )
+        gemini_model_options = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.5-flash"]
+        cur_gemini_model = st.session_state.get("runtime_gemini_model") or getattr(cfg, "gemini_model", "gemini-3.5-flash-lite")
+        if cur_gemini_model not in gemini_model_options:
+            gemini_model_options.insert(0, cur_gemini_model)
+        gemini_model_input = st.selectbox(
+            "Primary Cloud Gemini Model",
+            options=gemini_model_options,
+            index=gemini_model_options.index(cur_gemini_model),
+        )
+
         if cfg.hf_token and not st.session_state.get("runtime_hf_token"):
-            st.caption("HF_TOKEN detected automatically from st.secrets / environment (no manual re-entry needed).")
+            st.caption("HF_TOKEN detected automatically from st.secrets / environment (secondary cloud option).")
         hf_token_input = st.text_input(
-            "Hugging Face API Token (HF_TOKEN — optional session override)",
+            "Hugging Face API Token (HF_TOKEN — optional secondary override)",
             value=st.session_state.get("runtime_hf_token", "") or "",
             type="password",
             placeholder="Leave blank to use HF_TOKEN from st.secrets or .env",
@@ -154,11 +176,11 @@ def render(ctx: dict[str, Any]) -> None:
             placeholder="nandani27/scholarsync-qwen-lora",
         )
         hf_model_input = st.text_input(
-            "Cloud Base / Fallback Inference Model",
+            "Secondary Cloud HF Inference Model",
             value=st.session_state.get("runtime_hf_model") or cfg.hf_inference_model,
         )
         hf_endpoint_input = st.text_input(
-            "Custom Inference Endpoint URL (optional)",
+            "Custom HF Inference Endpoint URL (optional)",
             value=st.session_state.get("runtime_hf_endpoint") or cfg.hf_inference_endpoint,
             placeholder="https://...",
         )
@@ -170,6 +192,11 @@ def render(ctx: dict[str, Any]) -> None:
             st.session_state["runtime_local_files_only"] = offline_only
             st.session_state["runtime_require_adapter"] = require_adapter
             st.session_state["runtime_enable_reranker"] = enable_reranker
+            if gemini_key_input.strip():
+                st.session_state["runtime_gemini_api_key"] = gemini_key_input.strip()
+            else:
+                st.session_state.pop("runtime_gemini_api_key", None)
+            st.session_state["runtime_gemini_model"] = gemini_model_input
             if hf_token_input.strip():
                 st.session_state["runtime_hf_token"] = hf_token_input.strip()
             else:

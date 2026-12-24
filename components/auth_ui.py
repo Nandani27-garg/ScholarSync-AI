@@ -29,6 +29,8 @@ _WORKSPACE_SESSION_KEYS = (
     "runtime_hf_adapter_repo",
     "runtime_hf_model",
     "runtime_hf_endpoint",
+    "runtime_gemini_api_key",
+    "runtime_gemini_model",
     "ui_theme",
 )
 

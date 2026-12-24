@@ -83,6 +83,8 @@ def main() -> None:
     runtime_hf_adapter_repo = st.session_state.get("runtime_hf_adapter_repo", None)
     runtime_hf_model = st.session_state.get("runtime_hf_model", "")
     runtime_hf_endpoint = st.session_state.get("runtime_hf_endpoint", None)
+    runtime_gemini_api_key = st.session_state.get("runtime_gemini_api_key", None)
+    runtime_gemini_model = st.session_state.get("runtime_gemini_model", "")
 
     llm_service = LLMService(
         config=user_cfg,
@@ -90,6 +92,8 @@ def main() -> None:
         runtime_model=runtime_model or None,
         runtime_local_files_only=runtime_local_files_only,
         runtime_require_adapter=runtime_require_adapter,
+        runtime_api_key=runtime_gemini_api_key,
+        runtime_gemini_model=runtime_gemini_model or None,
         runtime_hf_token=runtime_hf_token,
         runtime_hf_adapter_repo=runtime_hf_adapter_repo,
         runtime_hf_model=runtime_hf_model or None,

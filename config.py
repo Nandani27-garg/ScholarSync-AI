@@ -108,7 +108,14 @@ class AppConfig:
         default_factory=lambda: _parse_bool_env("LLM_METADATA_EXTRACTION", default=False)
     )
 
-    # Cloud Lightweight Fallback (Hugging Face Inference API for 1GB RAM Streamlit Cloud)
+    # Cloud Lightweight Fallback (Gemini primary when configured on Streamlit Cloud + HF secondary)
+    gemini_api_key: str = field(
+        default_factory=lambda: _read_secret_or_env("GEMINI_API_KEY", "GOOGLE_API_KEY", default="")
+    )
+    gemini_model: str = field(
+        default_factory=lambda: _read_secret_or_env("GEMINI_MODEL", default="gemini-3.5-flash-lite")
+    )
+    gemini_fallback_models: tuple[str, ...] = ("gemini-2.5-flash-lite", "gemini-3.5-flash")
     hf_token: str = field(
         default_factory=lambda: _read_secret_or_env("HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN", "HF_API_TOKEN", default="")
     )

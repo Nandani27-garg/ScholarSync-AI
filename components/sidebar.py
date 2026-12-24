@@ -123,7 +123,9 @@ def render_sidebar(
         model_label = info.get("model", "")
         provider = info.get("provider", "")
         if llm_configured:
-            if provider == "hf_cloud":
+            if provider == "gemini":
+                st.success("Cloud Gemini Ready")
+            elif provider == "hf_cloud":
                 st.success("Cloud Fallback Ready")
             else:
                 badge_txt = "Local LoRA Ready" if info.get("adapter_ready") == "yes" else "Local LLM Ready"

@@ -12,9 +12,11 @@ import pytest
 from config import BASE_DIR, AppConfig, get_config
 from core.embedding_manager import EmbeddingManager
 from services.llm_service import (
+    GeminiProvider,
     HuggingFaceInferenceProvider,
     LLMService,
     LocalLoRAProvider,
+    _classify_api_error,
     adapter_is_present,
     is_hf_model_cached,
     read_adapter_base_model,
@@ -183,9 +185,12 @@ def test_classify_api_error_ignores_hex_request_id_digits():
 
 def test_hybrid_auto_mode_switches_to_cloud_on_low_ram(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("services.llm_service.detect_low_ram_or_cloud_env", lambda: True)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     cfg = replace(
         AppConfig(),
         llm_mode="auto",
+        gemini_api_key="",
         hf_token="hf_cloud_token",
         hf_inference_model="Qwen/Qwen2.5-1.5B-Instruct",
         lora_adapter_dir=tmp_path / "missing",
@@ -196,6 +201,98 @@ def test_hybrid_auto_mode_switches_to_cloud_on_low_ram(monkeypatch, tmp_path: Pa
     info = svc.get_provider_info()
     assert info["provider"] == "hf_cloud"
     assert info["model"] == "Qwen/Qwen2.5-1.5B-Instruct"
+
+
+def test_streamlit_cloud_uses_gemini_as_primary_cloud_fallback(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("STREAMLIT_CLOUD", "1")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaMockPrimaryCloudKey12345")
+    monkeypatch.setenv("HF_TOKEN", "hf_secondary_token")
+    cfg = replace(
+        AppConfig(),
+        llm_mode="auto",
+        lora_adapter_dir=tmp_path / "missing",
+    )
+    svc = LLMService(config=cfg)
+    assert svc.resolve_active_mode() == "cloud"
+    assert svc.is_configured() is True
+    info = svc.get_provider_info()
+    assert info["provider"] == "gemini"
+    assert info["mode"] == "Cloud Fallback Mode (Gemini)"
+    assert info["model"] == cfg.gemini_model
+    assert info["hf_adapter_repo"] == "nandani27/scholarsync-qwen-lora"
+
+    # Also verify detection from st.secrets when env vars are absent
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    import streamlit as st
+
+    monkeypatch.setattr(st, "secrets", {"GEMINI_API_KEY": "AIzaSecretsPrimaryKey12345"}, raising=False)
+    cfg_secrets = replace(
+        AppConfig(),
+        llm_mode="auto",
+        gemini_api_key="",
+        lora_adapter_dir=tmp_path / "missing",
+    )
+    svc_secrets = LLMService(config=cfg_secrets)
+    assert svc_secrets.is_configured() is True
+    assert svc_secrets.get_provider_info()["provider"] == "gemini"
+    assert isinstance(svc_secrets._build_cloud_provider(), GeminiProvider)
+
+
+def test_streamlit_cloud_uses_hf_secondary_when_gemini_absent(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("STREAMLIT_CLOUD", "1")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    import streamlit as st
+
+    monkeypatch.setattr(st, "secrets", {}, raising=False)
+    cfg = replace(
+        AppConfig(),
+        llm_mode="auto",
+        gemini_api_key="",
+        hf_token="hf_secondary_token",
+        hf_inference_model="meta-llama/Llama-3.1-8B-Instruct",
+        hf_inference_endpoint="https://custom-endpoint.endpoints.huggingface.cloud",
+        lora_adapter_dir=tmp_path / "missing",
+    )
+    svc = LLMService(config=cfg)
+    assert svc.resolve_active_mode() == "cloud"
+    assert svc.is_configured() is True
+    info = svc.get_provider_info()
+    assert info["provider"] == "hf_cloud"
+    assert isinstance(svc._build_cloud_provider(), HuggingFaceInferenceProvider)
+
+
+def test_gemini_provider_retry_fallback_and_secret_redaction():
+    called_models: list[str] = []
+
+    class FakeModels:
+        def generate_content(self, model, contents, config):
+            called_models.append(model)
+            if model == "gemini-3.5-flash-lite":
+                raise RuntimeError("503 UNAVAILABLE for key AIzaSecretLeakValue999999")
+            return SimpleNamespace(text="Grounded Gemini response [Paper.pdf, p. 3].")
+
+    prov = GeminiProvider(
+        api_key="AIzaSecretLeakValue999999",
+        model="gemini-3.5-flash-lite",
+        fallback_models=("gemini-2.5-flash-lite",),
+        max_retries=2,
+        base_delay=0.0,
+        client_factory=lambda _key: SimpleNamespace(models=FakeModels()),
+    )
+    resp = prov.generate("Explain retrieval.", system_prompt="Be grounded.")
+    assert resp.success is True
+    assert resp.provider == "gemini"
+    assert resp.model == "gemini-2.5-flash-lite"
+    assert resp.fallback_used is True
+    assert resp.attempts == 3
+    assert called_models == ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
+
+    err_type, err_msg = _classify_api_error(RuntimeError("403 PERMISSION_DENIED AIzaSecretLeakValue999999"))
+    assert err_type == "invalid_key"
+    assert "AIzaSecretLeakValue999999" not in err_msg
+    assert "credentials" in err_msg.lower()
 
 
 def test_push_adapter_to_hf_missing_token_and_403_errors(monkeypatch, tmp_path: Path):

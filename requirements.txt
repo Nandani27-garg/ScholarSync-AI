@@ -2,6 +2,7 @@
 # For local LoRA/QLoRA training & GPU/CPU fine-tuning, install: pip install -r requirements-local.txt
 streamlit==1.68.0
 python-dotenv==1.2.4
+google-genai==3.9.0
 transformers==5.27.1
 huggingface_hub==2.7.0
 langchain-text-splitters==1.2.0

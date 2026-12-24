@@ -1,4 +1,4 @@
-"""Hybrid LLM Service: Local Qwen + PEFT LoRA locally, Hugging Face Inference API fallback on Streamlit Cloud."""
+"""Hybrid LLM Service: Local Qwen + PEFT LoRA locally, Gemini & HF Cloud Fallback on Streamlit Cloud."""
 
 from __future__ import annotations
 
@@ -17,6 +17,14 @@ from config import AppConfig, _read_secret_or_env, get_config
 logger = logging.getLogger(__name__)
 
 _TRANSIENT_ERROR_TYPES = {"rate_limit", "unavailable", "timeout"}
+_FALLBACK_ELIGIBLE_ERROR_TYPES = {
+    "rate_limit",
+    "unavailable",
+    "timeout",
+    "model_not_found",
+    "empty_response",
+    "api_error",
+}
 _LOCAL_MODEL_CACHE: dict[tuple[str, str, bool, bool], tuple[Any, Any, bool, str]] = {}
 
 
@@ -35,7 +43,7 @@ class LLMResponse:
 
 
 class BaseLLMProvider(Protocol):
-    """Protocol for modular LLM backends (LocalLoRA, HuggingFaceCloud, Mock)."""
+    """Protocol for modular LLM backends (LocalLoRA, Gemini, HuggingFaceCloud, Mock)."""
 
     def generate(
         self,
@@ -50,7 +58,7 @@ def _classify_api_error(exc: Exception) -> tuple[str, str]:
     """Return a sanitized (error_type, user_friendly_message) without leaking secret tokens."""
     msg = str(exc)
     msg = re.sub(
-        r"(hf_[0-9A-Za-z]{10,}|AIza[0-9A-Za-z\-_]{10,}|sk-[0-9A-Za-z\-_]{10,})",
+        r"(AIza[0-9A-Za-z\-_]{10,}|AQ\.[0-9A-Za-z\-_.]{10,}|hf_[0-9A-Za-z]{10,}|sk-[0-9A-Za-z\-_]{10,}|gsk_[0-9A-Za-z\-_]{10,})",
         "[REDACTED]",
         msg,
     )
@@ -58,29 +66,37 @@ def _classify_api_error(exc: Exception) -> tuple[str, str]:
     msg_no_req_id = re.sub(r"\(Request ID:\s*[^)]+\)", "", msg, flags=re.IGNORECASE)
     lower = msg_no_req_id.lower()
     if (
-        "unauthorized" in lower
+        "api_key" in lower
+        or "api key" in lower
+        or "permission_denied" in lower
+        or "unauthorized" in lower
         or re.search(r"\b(?:401|403)\b", lower)
         or "forbidden" in lower
-        or ("invalid" in lower and "token" in lower)
+        or ("invalid" in lower and ("key" in lower or "token" in lower))
     ):
-        return "invalid_key", "HF_TOKEN appears invalid or unauthorized. Verify HF_TOKEN in Streamlit st.secrets or Settings."
+        return (
+            "invalid_key",
+            "Cloud API credentials appear invalid or unauthorized. Verify GEMINI_API_KEY or HF_TOKEN in st.secrets or Settings.",
+        )
     if re.search(r"\b402\b", lower) or "payment required" in lower or "credits" in lower:
-        return "rate_limit", "Hugging Face Inference Provider credits/quota exhausted (402 Payment Required)."
+        return "rate_limit", "Cloud inference credits/quota exhausted (402 Payment Required)."
     if (
         re.search(r"\b404\b", lower)
         or "not_found" in lower
         or "not found" in lower
         or "does not exist" in lower
+        or "no longer available" in lower
+        or "deprecated" in lower
         or "not supported" in lower
         or "model_not_supported" in lower
     ):
         return "model_not_found", f"Requested model or endpoint is unavailable ({msg_no_req_id.strip()[:180]})."
-    if re.search(r"\b(?:500|502|503|504)\b", lower) or "unavailable" in lower or "loading" in lower:
-        return "unavailable", "Hugging Face inference service is temporarily unavailable or warming up (503). Retrying."
-    if re.search(r"\b429\b", lower) or "rate limit" in lower or "quota" in lower:
-        return "rate_limit", "Hugging Face inference rate limit reached (429). Retrying with backoff."
-    if "timeout" in lower or "timed out" in lower:
-        return "timeout", "Hugging Face inference request timed out. Retrying."
+    if re.search(r"\b(?:500|502|503|504)\b", lower) or "unavailable" in lower or "overloaded" in lower or "loading" in lower:
+        return "unavailable", "Cloud inference service is temporarily unavailable or warming up (503). Retrying."
+    if re.search(r"\b429\b", lower) or "rate limit" in lower or "quota" in lower or "resource_exhausted" in lower:
+        return "rate_limit", "Cloud inference rate limit or quota reached (429). Retrying with backoff."
+    if "timeout" in lower or "timed out" in lower or "deadline" in lower:
+        return "timeout", "Cloud inference request timed out. Retrying."
     return "api_error", f"Cloud inference failed: {msg_no_req_id.strip()[:260]}"
 
 
@@ -506,8 +522,179 @@ class HuggingFaceInferenceProvider:
         )
 
 
+class GeminiProvider:
+    """Primary lightweight cloud fallback using google-genai with retries and model fallback."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-3.5-flash-lite",
+        fallback_models: Optional[tuple[str, ...] | list[str]] = None,
+        max_retries: int = 3,
+        base_delay: float = 1.0,
+        timeout_sec: float = 60.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        client_factory: Optional[Callable[[str], Any]] = None,
+    ) -> None:
+        self.api_key = api_key.strip()
+        self.model = model.strip() or "gemini-3.5-flash-lite"
+        raw_fallbacks = list(fallback_models or ("gemini-2.5-flash-lite", "gemini-3.5-flash"))
+        seen = {self.model}
+        self.fallback_models: list[str] = []
+        for fb in raw_fallbacks:
+            fb_clean = fb.strip()
+            if fb_clean and fb_clean not in seen:
+                seen.add(fb_clean)
+                self.fallback_models.append(fb_clean)
+        self.max_retries = max(1, int(max_retries))
+        self.base_delay = max(0.0, float(base_delay))
+        self.timeout_sec = timeout_sec
+        self._sleep = sleep_fn
+        self._client_factory = client_factory
+
+    def _invoke_once(
+        self,
+        client: Any,
+        types_mod: Any,
+        model_name: str,
+        prompt: str,
+        system_prompt: str,
+        temperature: float,
+        max_tokens: int,
+    ) -> LLMResponse:
+        config_kwargs: dict[str, Any] = {
+            "temperature": temperature,
+            "max_output_tokens": max_tokens,
+        }
+        if system_prompt:
+            config_kwargs["system_instruction"] = system_prompt
+
+        cfg = types_mod.GenerateContentConfig(**config_kwargs) if types_mod is not None else config_kwargs
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=cfg,
+        )
+        text = (getattr(response, "text", None) or "").strip()
+        if not text:
+            return LLMResponse(
+                text="",
+                model=model_name,
+                provider="gemini",
+                success=False,
+                error_type="empty_response",
+                error_message="The LLM returned an empty response.",
+                device="cloud_api",
+            )
+        return LLMResponse(text=text, model=model_name, provider="gemini", success=True, device="cloud_api")
+
+    def generate(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+    ) -> LLMResponse:
+        if not self.api_key or self.api_key == "your_gemini_api_key_here":
+            return LLMResponse(
+                text="",
+                model=self.model,
+                provider="gemini",
+                success=False,
+                error_type="missing_key",
+                error_message="GEMINI_API_KEY is not configured.",
+                device="cloud_api",
+            )
+
+        try:
+            if self._client_factory is not None:
+                client = self._client_factory(self.api_key)
+                types_mod = None
+            else:
+                from google import genai
+                from google.genai import types
+
+                client = genai.Client(api_key=self.api_key)
+                types_mod = types
+        except Exception as exc:
+            err_type, err_msg = _classify_api_error(exc)
+            return LLMResponse(
+                text="",
+                model=self.model,
+                provider="gemini",
+                success=False,
+                error_type=err_type,
+                error_message=err_msg,
+                device="cloud_api",
+            )
+
+        candidate_models = [self.model] + self.fallback_models
+        total_attempts = 0
+        last_err_type = "api_error"
+        last_err_msg = "Gemini API request failed."
+
+        for m_idx, model_name in enumerate(candidate_models):
+            for attempt in range(self.max_retries):
+                total_attempts += 1
+                try:
+                    resp = self._invoke_once(
+                        client=client,
+                        types_mod=types_mod,
+                        model_name=model_name,
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+                    if resp.success:
+                        resp.fallback_used = m_idx > 0
+                        resp.attempts = total_attempts
+                        return resp
+                    last_err_type = resp.error_type or "empty_response"
+                    last_err_msg = resp.error_message
+                    break
+                except Exception as exc:
+                    err_type, err_msg = _classify_api_error(exc)
+                    last_err_type = err_type
+                    last_err_msg = err_msg
+                    if err_type == "invalid_key":
+                        return LLMResponse(
+                            text="",
+                            model=model_name,
+                            provider="gemini",
+                            success=False,
+                            error_type=err_type,
+                            error_message=err_msg,
+                            attempts=total_attempts,
+                            device="cloud_api",
+                        )
+                    if err_type not in _TRANSIENT_ERROR_TYPES:
+                        break
+                    if attempt < self.max_retries - 1 and self.base_delay > 0:
+                        self._sleep(self.base_delay * (2**attempt))
+
+            if last_err_type not in _FALLBACK_ELIGIBLE_ERROR_TYPES:
+                break
+
+        friendly_msg = (
+            f"All Gemini models ({', '.join(candidate_models)}) failed after {total_attempts} attempt(s). "
+            f"Last issue: {last_err_msg}"
+        )
+        return LLMResponse(
+            text="",
+            model=candidate_models[-1],
+            provider="gemini",
+            success=False,
+            error_type=last_err_type,
+            error_message=friendly_msg,
+            fallback_used=len(candidate_models) > 1,
+            attempts=total_attempts,
+            device="cloud_api",
+        )
+
+
 class LLMService:
-    """Facade for Hybrid execution: Local PEFT LoRA on PC + Hugging Face Cloud Fallback on Streamlit Cloud."""
+    """Facade for Hybrid execution: Local PEFT LoRA on PC + Gemini/HF Cloud Fallback on Streamlit Cloud."""
 
     def __init__(
         self,
@@ -518,6 +705,8 @@ class LLMService:
         runtime_local_files_only: Optional[bool] = None,
         runtime_adapter_dir: Optional[Path | str] = None,
         runtime_require_adapter: Optional[bool] = None,
+        runtime_api_key: Optional[str] = None,
+        runtime_gemini_model: Optional[str] = None,
         runtime_hf_token: Optional[str] = None,
         runtime_hf_adapter_repo: Optional[str] = None,
         runtime_hf_model: Optional[str] = None,
@@ -530,6 +719,8 @@ class LLMService:
         self.runtime_local_files_only = runtime_local_files_only
         self.runtime_adapter_dir = runtime_adapter_dir
         self.runtime_require_adapter = runtime_require_adapter
+        self.runtime_api_key = runtime_api_key
+        self.runtime_gemini_model = runtime_gemini_model
         self.runtime_hf_token = runtime_hf_token
         self.runtime_hf_adapter_repo = runtime_hf_adapter_repo
         self.runtime_hf_model = runtime_hf_model
@@ -553,6 +744,22 @@ class LLMService:
             return bool(self.runtime_require_adapter)
         return bool(self.config.require_lora_adapter)
 
+    def _effective_gemini_key(self) -> str:
+        candidates = [
+            (self.runtime_api_key or "").strip(),
+            (getattr(self.config, "gemini_api_key", "") or "").strip(),
+            _read_secret_or_env("GEMINI_API_KEY", "GOOGLE_API_KEY", default=""),
+        ]
+        for cand in candidates:
+            if cand and cand != "your_gemini_api_key_here":
+                return cand
+        return ""
+
+    def _effective_gemini_model(self) -> str:
+        return (
+            self.runtime_gemini_model or getattr(self.config, "gemini_model", "") or ""
+        ).strip() or "gemini-3.5-flash-lite"
+
     def _effective_hf_token(self) -> str:
         if self.runtime_hf_token is not None and self.runtime_hf_token.strip():
             return self.runtime_hf_token.strip()
@@ -575,6 +782,20 @@ class LLMService:
             self.runtime_hf_endpoint if self.runtime_hf_endpoint is not None else self.config.hf_inference_endpoint
         ).strip()
 
+    def _has_hf_secondary_config(self) -> bool:
+        return bool(self._effective_hf_endpoint() or (self._effective_hf_token() and self._effective_hf_model()))
+
+    def _resolve_cloud_provider_kind(self) -> str:
+        """Select Gemini as primary cloud fallback when GEMINI_API_KEY is present; HF as secondary."""
+        requested = (self.runtime_mode or self.config.llm_mode or "auto").strip().lower()
+        if requested == "hf_cloud":
+            return "hf_cloud"
+        if requested == "gemini":
+            return "gemini"
+        if self._effective_gemini_key():
+            return "gemini"
+        return "hf_cloud"
+
     def resolve_active_mode(self) -> str:
         """Resolve 'local', 'cloud', or 'custom' safely without OOMing Streamlit Cloud."""
         if self._custom_provider is not None:
@@ -583,6 +804,8 @@ class LLMService:
         requested = (self.runtime_mode or self.config.llm_mode or "auto").strip().lower()
         if requested in {"local", "cloud"}:
             return requested
+        if requested in {"gemini", "hf_cloud"}:
+            return "cloud"
 
         # Auto Hybrid detection:
         # 1. Low-RAM cloud host or missing local torch/peft -> Cloud Lightweight Fallback
@@ -597,8 +820,8 @@ class LLMService:
         if has_adapter or has_cached_base:
             return "local"
 
-        # 3. If local weights haven't been downloaded yet and HF_TOKEN is configured, use Cloud fallback
-        if self._effective_hf_token() or self._effective_hf_endpoint():
+        # 3. If local weights haven't been downloaded yet and a cloud key/endpoint is configured, use Cloud fallback
+        if self._effective_gemini_key() or self._has_hf_secondary_config():
             return "cloud"
         return "local"
 
@@ -610,7 +833,17 @@ class LLMService:
             require_adapter=self._effective_require_adapter(),
         )
 
-    def _build_cloud_provider(self) -> HuggingFaceInferenceProvider:
+    def _build_gemini_provider(self) -> GeminiProvider:
+        fallbacks = getattr(self.config, "gemini_fallback_models", ("gemini-2.5-flash-lite", "gemini-3.5-flash"))
+        return GeminiProvider(
+            api_key=self._effective_gemini_key(),
+            model=self._effective_gemini_model(),
+            fallback_models=fallbacks,
+            max_retries=self.config.llm_max_retries,
+            base_delay=self.config.llm_retry_base_delay,
+        )
+
+    def _build_hf_cloud_provider(self) -> HuggingFaceInferenceProvider:
         return HuggingFaceInferenceProvider(
             api_key=self._effective_hf_token(),
             model=self._effective_hf_model(),
@@ -621,6 +854,11 @@ class LLMService:
             base_delay=self.config.llm_retry_base_delay,
         )
 
+    def _build_cloud_provider(self) -> BaseLLMProvider:
+        if self._resolve_cloud_provider_kind() == "gemini":
+            return self._build_gemini_provider()
+        return self._build_hf_cloud_provider()
+
     def is_configured(self) -> bool:
         if self._custom_provider is not None:
             return True
@@ -628,7 +866,10 @@ class LLMService:
         if active == "local":
             ok, _ = self._build_local_provider().validate_setup()
             return ok
-        return bool(self._effective_hf_token() or self._effective_hf_endpoint())
+        kind = self._resolve_cloud_provider_kind()
+        if kind == "gemini":
+            return bool(self._effective_gemini_key())
+        return self._has_hf_secondary_config()
 
     def get_readiness_error(self) -> str:
         if self._custom_provider is not None:
@@ -637,10 +878,10 @@ class LLMService:
         if active == "local":
             ok, err = self._build_local_provider().validate_setup()
             return "" if ok else err
-        if not (self._effective_hf_token() or self._effective_hf_endpoint()):
+        if not self.is_configured():
             return (
-                "Cloud Lightweight Fallback Mode requires HF_TOKEN. "
-                "Add HF_TOKEN to Streamlit st.secrets or .env."
+                "Cloud Fallback Mode requires GEMINI_API_KEY (primary) or HF_INFERENCE_ENDPOINT / HF_TOKEN "
+                "(secondary) in Streamlit st.secrets or .env."
             )
         return ""
 
@@ -661,6 +902,17 @@ class LLMService:
         adapter_ok = adapter_is_present(adapter_dir)
         hf_repo = self._effective_hf_adapter_repo()
         if active == "cloud":
+            if self._resolve_cloud_provider_kind() == "gemini":
+                return {
+                    "provider": "gemini",
+                    "mode": "Cloud Fallback Mode (Gemini)",
+                    "model": self._effective_gemini_model(),
+                    "adapter_dir": str(adapter_dir),
+                    "hf_adapter_repo": hf_repo,
+                    "adapter_ready": "yes" if adapter_ok else "no",
+                    "local_cached": "yes" if is_hf_model_cached(self._effective_local_model()) else "no",
+                    "configured": "yes" if self.is_configured() else "no",
+                }
             model_name = self._effective_hf_endpoint() or self._effective_hf_model()
             return {
                 "provider": "hf_cloud",
@@ -703,10 +955,34 @@ class LLMService:
                 max_tokens=max_tokens,
             )
         active = self.resolve_active_mode()
-        provider = self._build_cloud_provider() if active == "cloud" else self._build_local_provider()
-        return provider.generate(
+        if active != "cloud":
+            return self._build_local_provider().generate(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
+        primary = self._build_cloud_provider()
+        resp = primary.generate(
             prompt=prompt,
             system_prompt=system_prompt,
             temperature=temperature,
             max_tokens=max_tokens,
         )
+        # If Gemini failed and a custom secondary HF endpoint was explicitly configured, try HF secondary once.
+        if (
+            not resp.success
+            and resp.provider == "gemini"
+            and self._effective_hf_endpoint()
+        ):
+            hf_resp = self._build_hf_cloud_provider().generate(
+                prompt=prompt,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            if hf_resp.success:
+                hf_resp.fallback_used = True
+                return hf_resp
+        return resp
