@@ -21,14 +21,14 @@ ScholarSync AI is an end-to-end, RAG-powered academic research platform designed
 ---
 
 ## Key Features
-- **Multi-User Authentication & Isolated Workspaces**: SQLite user accounts (`PRAGMA journal_mode=WAL`) with PBKDF2-HMAC-SHA256 salted password hashing, login lockout protection after 5 failed attempts, Demo Guest workspaces with stale guest cleanup, and strict per-user isolation (`data/user_<id>/`, `scholarsync.db`, and `scholarsync_user_<id>` ChromaDB collections).
+- **Multi-User Authentication & Isolated Workspaces**: Supports both **Supabase PostgreSQL** (`DATABASE_URL`) in the cloud and **SQLite** (`PRAGMA journal_mode=WAL`) locally, with `PBKDF2-HMAC-SHA256` salted password hashing, 5-attempt login lockout protection, Demo Guest workspaces with stale guest cleanup, and strict per-user workspace isolation.
 - **Landing Dashboard**: Workspace KPIs, quick cross-workspace search, recent documents, and activity timeline.
-- **Multi-PDF Library & Project Management**: Batch upload, SHA-256 duplicate detection, PDF validation, project organization, reprocessing, and synchronized SQLite + ChromaDB deletion.
+- **Multi-PDF Library & Project Management**: Batch upload, SHA-256 duplicate detection, PDF validation, project organization, reprocessing, `pages_json` cloud persistence, and synchronized SQL + Vector Store deletion.
 - **PyMuPDF + Tesseract OCR Pipeline**: Page-preserving extraction with automatic OCR fallback for image-only/scanned pages and an extracted-text verification viewer.
-- **Chunking, Embeddings & Persistent Vector DB**: 1000-char / 200-overlap recursive chunking, Sentence Transformers (`all-MiniLM-L6-v2` cached locally), and persistent ChromaDB cosine search.
-- **Hybrid Retrieval, Deduplication & Optional Reranking**: Combines `rank-bm25` lexical keyword matching with dense ChromaDB semantic retrieval via Reciprocal Rank Fusion (RRF), collapses near-duplicate chunks (`Jaccard >= 0.88`), and supports optional second-stage `ms-marco-MiniLM-L-6-v2` Cross-Encoder reranking.
+- **Chunking, Embeddings & Persistent Vector DB**: 1000-char / 200-overlap recursive chunking, Sentence Transformers (`all-MiniLM-L6-v2`), and abstracted `VectorStore` supporting **Supabase `pgvector`** (`VECTOR_STORE_BACKEND=pgvector`) in cloud deployments and **ChromaDB** cosine search locally.
+- **Hybrid Retrieval, Deduplication & Optional Reranking**: Combines `rank-bm25` lexical keyword matching with dense semantic retrieval (`pgvector` / ChromaDB) via Reciprocal Rank Fusion (RRF), collapses near-duplicate chunks (`Jaccard >= 0.88`), and supports optional second-stage `ms-marco-MiniLM-L-6-v2` Cross-Encoder reranking.
 - **Universal Metadata & Math Normalization**: Structured first-page metadata extraction (Title, Authors, Year) and NFKC Unicode + regex math deduplication with clean LaTeX rendering (`$...$` / `$$...$$`).
-- **Hybrid Local + Cloud Fallback LLM Architecture**: Runs `Qwen/Qwen2.5-0.5B-Instruct` with local PEFT LoRA adapters (`models/scholarsync-lora-adapter/`) offline on your PC (`requirements-local.txt`), and switches automatically in low-RAM cloud containers to **Cloud Lightweight Fallback Mode** via Hugging Face Inference API (`Qwen/Qwen2.5-1.5B-Instruct`, `requirements.txt`).
+- **Hybrid Local + Cloud Fallback LLM Architecture**: Runs `Qwen/Qwen2.5-0.5B-Instruct` with local PEFT LoRA adapters (`models/scholarsync-lora-adapter/`, `nandani27/scholarsync-qwen-lora`) offline on your PC (`requirements-local.txt`), and switches automatically in low-RAM cloud containers to **Cloud Fallback Mode** using **Google Gemini (`google-genai`)** as the primary live cloud model (with `HuggingFaceInferenceProvider` as secondary fallback when configured).
 - **Grounded AI Research Chat & Strict Abstention**: Multi-document conversational QA with strict context-only prompting, `"I could not find sufficient information in the uploaded research papers to answer this question."` abstention, follow-up history, and Top-K filtering.
 - **Page-Wise Citations & Evidence Verification**: Verifies cited passages against extracted page text, audits inline `[Document, p. X]` references, flags unsupported claims, and detects contradictory evidence across documents.
 - **Section-Wise Paper Summarizer**: Detects and merges academic sections (with sequential page-range fallback and smart handling of non-empirical conceptual papers) plus one-click saving to Saved Research.
@@ -41,10 +41,10 @@ ScholarSync AI is an end-to-end, RAG-powered academic research platform designed
 
 ## Technology Stack
 - **Frontend**: Python, Streamlit, Custom CSS (`Emerald & Slate Academic` Dark and Light themes), Plotly
-- **Backend, Local LLM & Fine-Tuning**: Python, PyTorch, Hugging Face `transformers`, `huggingface_hub`, `peft`, `trl`, `accelerate`, `datasets`, `langchain-text-splitters` via Hybrid `LLMService` (`LocalLoRAProvider` + `HuggingFaceInferenceProvider`)
+- **Backend, Local LLM & Cloud Fallback**: Python, PyTorch, Hugging Face `transformers`, `huggingface_hub`, `peft`, `trl`, `accelerate`, `datasets`, `google-genai`, `langchain-text-splitters` via Hybrid `LLMService` (`LocalLoRAProvider` + `GeminiProvider` + `HuggingFaceInferenceProvider`)
 - **PDF & OCR**: PyMuPDF (`fitz`), Tesseract OCR (`pytesseract`), Pillow
-- **Embeddings, Vector Store & Hybrid Search**: Sentence Transformers (`all-MiniLM-L6-v2`), ChromaDB (persistent cosine HNSW), `rank-bm25`
-- **Database & Export**: SQLite3, Pandas, ReportLab (PDF), `python-docx` (DOCX)
+- **Embeddings, Vector Store & Hybrid Search**: Sentence Transformers (`all-MiniLM-L6-v2`), Supabase `pgvector` / ChromaDB (cosine search), `rank-bm25`
+- **Database & Export**: Supabase PostgreSQL (`psycopg[binary]`) / SQLite3, Pandas, ReportLab (PDF), `python-docx` (DOCX)
 - **Testing**: `pytest`
 
 ---
@@ -92,6 +92,7 @@ scholare_AI/
 │   └── evaluation_engine.py
 ├── database/
 │   ├── __init__.py
+│   ├── backend.py
 │   ├── db_manager.py
 │   └── models.py
 ├── services/
@@ -123,6 +124,7 @@ scholare_AI/
 │   ├── test_generalized_pipeline.py
 │   ├── test_math_pipeline.py
 │   ├── test_auth_isolation.py
+│   ├── test_cloud_storage.py
 │   ├── test_local_llm.py
 │   ├── test_training_pipeline.py
 │   └── test_ui_smoke.py
@@ -192,15 +194,21 @@ scholare_AI/
 
 ---
 
-## Deploying to Streamlit Community Cloud (Option B: 1 GB RAM Lightweight Cloud)
+## Deploying to Streamlit Community Cloud (Option B: 1 GB RAM + Persistent Supabase)
 
-1. Streamlit Community Cloud automatically installs the lightweight [requirements.txt](requirements.txt) (without `peft`, `trl`, `datasets`, `matplotlib`, or explicit `torch` training wheels) and [packages.txt](packages.txt) (`tesseract-ocr`).
+1. Streamlit Community Cloud automatically installs the lightweight [requirements.txt](requirements.txt) (without `peft`, `trl`, `datasets`, `matplotlib`, `bitsandbytes`, or explicit `torch` training wheels) and [packages.txt](packages.txt) (`tesseract-ocr`).
 2. In your Streamlit Cloud App Dashboard (**Settings -> Secrets**), configure:
    ```toml
+   STREAMLIT_CLOUD = "1"
+   GEMINI_API_KEY = "your_gemini_api_key_here"
    HF_TOKEN = "hf_your_inference_token_here"
+   DATABASE_URL = "postgresql://postgres.<project-ref>:<password>@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
+   VECTOR_STORE_BACKEND = "pgvector"
+   PGVECTOR_TABLE = "document_chunks"
+   EMBEDDING_DIM = "384"
    ```
-3. In low-RAM cloud environments, `LLMService` automatically activates **Cloud Lightweight Fallback Mode**, routing generation via `huggingface_hub.InferenceClient` and gracefully falling back to `Qwen/Qwen2.5-1.5B-Instruct` if no custom adapter endpoint is hosted.
-4. **Ephemeral Storage Notice:** Local SQLite databases (`data/users.db`, `data/user_<id>/scholarsync.db`), uploaded PDFs, and ChromaDB collections stored inside a Streamlit Community Cloud container are **ephemeral** and reset when the container restarts or redeploys. For persistent cloud deployments (e.g., Docker, Render, Railway, or Hugging Face Spaces persistent `/data` storage), mount a persistent volume and set `SCHOLARSYNC_DATA_DIR=/data`.
+3. In low-RAM cloud environments, `LLMService` automatically activates **Cloud Fallback Mode**, using **Gemini (`google-genai`)** as the primary live model when `GEMINI_API_KEY` is configured (with `HuggingFaceInferenceProvider` as a secondary option if `HF_INFERENCE_ENDPOINT` or a supported `HF_INFERENCE_MODEL` is set).
+4. **Persistent Storage (`DATABASE_URL` + `pgvector`):** When `DATABASE_URL` and `VECTOR_STORE_BACKEND="pgvector"` are set in `st.secrets`, user accounts, projects, `pages_json`, chat history, bookmarks, and 384-dim embeddings persist across Streamlit Cloud restarts in **Supabase PostgreSQL + `pgvector`**. Without `DATABASE_URL`, ScholarSync AI falls back to local SQLite + ChromaDB inside the container (which resets on cloud container reboots).
 
 ---
 
