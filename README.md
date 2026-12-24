@@ -28,7 +28,7 @@ ScholarSync AI is an end-to-end, RAG-powered academic research platform designed
 - **Chunking, Embeddings & Persistent Vector DB**: 1000-char / 200-overlap recursive chunking, Sentence Transformers (`all-MiniLM-L6-v2` cached locally), and persistent ChromaDB cosine search.
 - **Hybrid Retrieval, Deduplication & Optional Reranking**: Combines `rank-bm25` lexical keyword matching with dense ChromaDB semantic retrieval via Reciprocal Rank Fusion (RRF), collapses near-duplicate chunks (`Jaccard >= 0.88`), and supports optional second-stage `ms-marco-MiniLM-L-6-v2` Cross-Encoder reranking.
 - **Universal Metadata & Math Normalization**: Structured first-page metadata extraction (Title, Authors, Year) and NFKC Unicode + regex math deduplication with clean LaTeX rendering (`$...$` / `$$...$$`).
-- **Strictly Local Open-Source LLM & LoRA Fine-Tuning**: Runs `Qwen/Qwen2.5-0.5B-Instruct` (or `Qwen/Qwen2.5-1.5B-Instruct`) directly in Python via `transformers` + PEFT LoRA (`models/scholarsync-lora-adapter/`) with `local_files_only=True` offline support and zero runtime external LLM API dependencies.
+- **Hybrid Local + Cloud Fallback LLM Architecture**: Runs `Qwen/Qwen2.5-0.5B-Instruct` with local PEFT LoRA adapters (`models/scholarsync-lora-adapter/`) offline on your PC (`requirements-local.txt`), and switches automatically in low-RAM cloud containers to **Cloud Lightweight Fallback Mode** via Hugging Face Inference API (`Qwen/Qwen2.5-1.5B-Instruct`, `requirements.txt`).
 - **Grounded AI Research Chat & Strict Abstention**: Multi-document conversational QA with strict context-only prompting, `"I could not find sufficient information in the uploaded research papers to answer this question."` abstention, follow-up history, and Top-K filtering.
 - **Page-Wise Citations & Evidence Verification**: Verifies cited passages against extracted page text, audits inline `[Document, p. X]` references, flags unsupported claims, and detects contradictory evidence across documents.
 - **Section-Wise Paper Summarizer**: Detects and merges academic sections (with sequential page-range fallback and smart handling of non-empirical conceptual papers) plus one-click saving to Saved Research.
@@ -41,7 +41,7 @@ ScholarSync AI is an end-to-end, RAG-powered academic research platform designed
 
 ## Technology Stack
 - **Frontend**: Python, Streamlit, Custom CSS (`Emerald & Slate Academic` Dark and Light themes), Plotly
-- **Backend, Local LLM & Fine-Tuning**: Python, PyTorch, Hugging Face `transformers`, `peft`, `trl`, `accelerate`, `datasets`, `langchain-text-splitters` via strictly local `LLMService` (`LocalLoRAProvider`)
+- **Backend, Local LLM & Fine-Tuning**: Python, PyTorch, Hugging Face `transformers`, `huggingface_hub`, `peft`, `trl`, `accelerate`, `datasets`, `langchain-text-splitters` via Hybrid `LLMService` (`LocalLoRAProvider` + `HuggingFaceInferenceProvider`)
 - **PDF & OCR**: PyMuPDF (`fitz`), Tesseract OCR (`pytesseract`), Pillow
 - **Embeddings, Vector Store & Hybrid Search**: Sentence Transformers (`all-MiniLM-L6-v2`), ChromaDB (persistent cosine HNSW), `rank-bm25`
 - **Database & Export**: SQLite3, Pandas, ReportLab (PDF), `python-docx` (DOCX)
@@ -57,6 +57,7 @@ scholare_AI/
 ├── config.py
 ├── packages.txt
 ├── requirements.txt
+├── requirements-local.txt
 ├── .env.example
 ├── .gitignore
 ├── README.md
@@ -152,7 +153,7 @@ scholare_AI/
 
 ---
 
-## Installation & Setup
+## Installation & Setup (Option A: Local PC with LoRA Fine-Tuning)
 
 1. **Create and activate a virtual environment**
    ```powershell
@@ -160,29 +161,46 @@ scholare_AI/
    .\.venv\Scripts\Activate.ps1
    ```
 
-2. **Install Python dependencies**
+2. **Install full local dependencies (includes PyTorch, PEFT, TRL, Datasets, Matplotlib)**
    ```powershell
-   pip install -r requirements.txt
+   pip install -r requirements-local.txt
    ```
 
 3. **(Optional for scanned PDFs) Install Tesseract OCR**
    - Windows: Install Tesseract OCR and ensure `tesseract.exe` is on `PATH` or set `TESSERACT_CMD` in `.env`.
    - Digital PDFs work cleanly without Tesseract.
 
-4. **Configure Environment Variables (Optional for Local Mode)**
+4. **Configure Environment Variables (Optional)**
    ```powershell
    copy .env.example .env
    ```
-   - **Local Fine-Tuned Mode (Offline Capable)**: Works locally using `Qwen/Qwen2.5-0.5B-Instruct` + PEFT LoRA adapter (`models/scholarsync-lora-adapter/`) with zero external LLM API calls. Set `LOCAL_FILES_ONLY=true` once weights are cached.
-   - **Persistent Storage Volume (Docker / HF Spaces / Render)**: Set `SCHOLARSYNC_DATA_DIR=/data` (or your mounted disk path) so SQLite DBs, uploads, and ChromaDB persist across restarts. Note: 1 GB RAM ephemeral hosts (e.g., Streamlit Cloud free tier) cannot fit local Qwen weights in RAM and wipe local disk on container restarts; deploy locally or on a `>= 4 GB` RAM host with persistent storage.
+   - With `LLM_MODE=auto`, ScholarSync AI automatically runs **Local Fine-Tuned Mode** offline once `Qwen/Qwen2.5-0.5B-Instruct` and `models/scholarsync-lora-adapter/` are present (`LOCAL_FILES_ONLY=true`).
 
-5. **Prepare Dataset, Fine-Tune LoRA/QLoRA, and Benchmark Base vs. Fine-Tuned Model**
+5. **Prepare Dataset, Fine-Tune LoRA/QLoRA, and Benchmark**
    ```powershell
    python -m training.prepare_dataset
    python -m training.train --model Qwen/Qwen2.5-0.5B-Instruct --epochs 3
    python -m training.evaluate_model --model Qwen/Qwen2.5-0.5B-Instruct
    ```
-   `training/train.py` automatically uses 4-bit QLoRA when a CUDA GPU + `bitsandbytes` are available and falls back cleanly to CPU-compatible LoRA otherwise, saving the best adapter to `models/scholarsync-lora-adapter/` and plotting `training/outputs/loss_curve.png`.
+   `training/train.py` uses 4-bit QLoRA when a CUDA GPU + `bitsandbytes` are available and falls back cleanly to CPU LoRA otherwise, saving the adapter to `models/scholarsync-lora-adapter/` and plotting `training/outputs/loss_curve.png`.
+
+6. **Upload Adapter to Hugging Face Hub (Optional)**
+   ```powershell
+   python -m training.push_adapter_to_hf --repo-id <your-hf-username>/scholarsync-qwen-lora
+   ```
+   Requires an `HF_TOKEN` (Fine-grained token with **Repositories -> Write** permission).
+
+---
+
+## Deploying to Streamlit Community Cloud (Option B: 1 GB RAM Lightweight Cloud)
+
+1. Streamlit Community Cloud automatically installs the lightweight [requirements.txt](requirements.txt) (without `peft`, `trl`, `datasets`, `matplotlib`, or explicit `torch` training wheels) and [packages.txt](packages.txt) (`tesseract-ocr`).
+2. In your Streamlit Cloud App Dashboard (**Settings -> Secrets**), configure:
+   ```toml
+   HF_TOKEN = "hf_your_inference_token_here"
+   ```
+3. In low-RAM cloud environments, `LLMService` automatically activates **Cloud Lightweight Fallback Mode**, routing generation via `huggingface_hub.InferenceClient` and gracefully falling back to `Qwen/Qwen2.5-1.5B-Instruct` if no custom adapter endpoint is hosted.
+4. **Ephemeral Storage Notice:** Local SQLite databases (`data/users.db`, `data/user_<id>/scholarsync.db`), uploaded PDFs, and ChromaDB collections stored inside a Streamlit Community Cloud container are **ephemeral** and reset when the container restarts or redeploys. For persistent cloud deployments (e.g., Docker, Render, Railway, or Hugging Face Spaces persistent `/data` storage), mount a persistent volume and set `SCHOLARSYNC_DATA_DIR=/data`.
 
 ---
 

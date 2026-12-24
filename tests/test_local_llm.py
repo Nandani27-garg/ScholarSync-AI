@@ -5,16 +5,21 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from config import BASE_DIR, AppConfig, get_config
 from core.embedding_manager import EmbeddingManager
 from services.llm_service import (
+    HuggingFaceInferenceProvider,
     LLMService,
     LocalLoRAProvider,
     adapter_is_present,
     is_hf_model_cached,
     read_adapter_base_model,
 )
+from training.push_adapter_to_hf import push_adapter_to_hf
 
 
 def test_adapter_detection_and_base_model_reading(tmp_path: Path):
@@ -31,13 +36,14 @@ def test_adapter_detection_and_base_model_reading(tmp_path: Path):
     assert read_adapter_base_model(adapter_dir) == "Qwen/Qwen2.5-0.5B-Instruct"
 
 
-def test_real_trained_adapter_and_base_model_present_locally():
+def test_real_trained_adapter_and_base_model_present_locally(monkeypatch):
+    monkeypatch.setattr("services.llm_service.detect_low_ram_or_cloud_env", lambda: False)
     adapter_dir = BASE_DIR / "models" / "scholarsync-lora-adapter"
     assert adapter_is_present(adapter_dir) is True
     assert read_adapter_base_model(adapter_dir) == "Qwen/Qwen2.5-0.5B-Instruct"
     assert is_hf_model_cached("Qwen/Qwen2.5-0.5B-Instruct") is True
 
-    svc = LLMService(config=replace(AppConfig(), lora_adapter_dir=adapter_dir, local_files_only=True))
+    svc = LLMService(config=replace(AppConfig(), llm_mode="local", lora_adapter_dir=adapter_dir, local_files_only=True))
     assert svc.is_configured() is True
     info = svc.get_provider_info()
     assert info["provider"] == "local_lora"
@@ -49,7 +55,7 @@ def test_local_lora_validation_errors_no_silent_external_fallback(tmp_path: Path
     # 1. Missing required adapter returns explicit error
     missing_dir = tmp_path / "missing_adapter"
     svc_missing = LLMService(
-        config=replace(AppConfig(), lora_adapter_dir=missing_dir, require_lora_adapter=True)
+        config=replace(AppConfig(), llm_mode="local", lora_adapter_dir=missing_dir, require_lora_adapter=True)
     )
     assert svc_missing.is_configured() is False
     resp_missing = svc_missing.generate("Test question")
@@ -129,3 +135,83 @@ def test_offline_cached_embedding_manager():
     vecs = em.embed_texts(["Retrieval augmented generation with local Qwen LoRA."])
     assert len(vecs) == 1
     assert len(vecs[0]) == 384
+
+
+def test_cloud_fallback_to_base_qwen_when_adapter_endpoint_unavailable():
+    seen_targets: list[str] = []
+
+    class FallbackClient:
+        def __init__(self, target: str) -> None:
+            self.target = target
+
+        def chat_completion(self, messages, max_tokens=512, temperature=0.2):
+            if "custom-adapter" in self.target:
+                raise RuntimeError("404 Not Found: adapter endpoint not deployed")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Fallback base answer [Paper.pdf, p. 1]."))]
+            )
+
+    def factory(target: str, token: str):
+        seen_targets.append(target)
+        return FallbackClient(target)
+
+    provider = HuggingFaceInferenceProvider(
+        api_key="hf_SecretCloudToken123456",
+        model="nandani27/custom-adapter",
+        fallback_model="Qwen/Qwen2.5-1.5B-Instruct",
+        max_retries=1,
+        base_delay=0.0,
+        client_factory=factory,
+    )
+    resp = provider.generate("Summarize Paper.pdf")
+    assert resp.success is True
+    assert resp.fallback_used is True
+    assert resp.model == "Qwen/Qwen2.5-1.5B-Instruct"
+    assert seen_targets == ["nandani27/custom-adapter", "Qwen/Qwen2.5-1.5B-Instruct"]
+
+
+def test_hybrid_auto_mode_switches_to_cloud_on_low_ram(monkeypatch, tmp_path: Path):
+    monkeypatch.setattr("services.llm_service.detect_low_ram_or_cloud_env", lambda: True)
+    cfg = replace(
+        AppConfig(),
+        llm_mode="auto",
+        hf_token="hf_cloud_token",
+        hf_inference_model="Qwen/Qwen2.5-1.5B-Instruct",
+        lora_adapter_dir=tmp_path / "missing",
+    )
+    svc = LLMService(config=cfg)
+    assert svc.resolve_active_mode() == "cloud"
+    assert svc.is_configured() is True
+    info = svc.get_provider_info()
+    assert info["provider"] == "hf_cloud"
+    assert info["model"] == "Qwen/Qwen2.5-1.5B-Instruct"
+
+
+def test_push_adapter_to_hf_missing_token_and_403_errors(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGINGFACEHUB_API_TOKEN", raising=False)
+    monkeypatch.delenv("HF_API_TOKEN", raising=False)
+    monkeypatch.setattr("training.push_adapter_to_hf.BASE_DIR", tmp_path)
+
+    with pytest.raises(RuntimeError, match="HF_TOKEN is missing"):
+        push_adapter_to_hf(adapter_dir=tmp_path, token="")
+
+    adapter_dir = tmp_path / "adapter"
+    adapter_dir.mkdir()
+    (adapter_dir / "adapter_config.json").write_text("{}", encoding="utf-8")
+    (adapter_dir / "adapter_model.safetensors").write_bytes(b"weights")
+
+    class ReadOnlyApi:
+        def whoami(self):
+            return {"name": "nandani27"}
+
+        def create_repo(self, **kwargs):
+            raise RuntimeError("403 Forbidden: You don't have the rights to create a model")
+
+    with pytest.raises(PermissionError, match="Fine-grained token"):
+        push_adapter_to_hf(
+            repo_id="nandani27/scholarsync-qwen-lora",
+            adapter_dir=adapter_dir,
+            token="hf_readonly_token",
+            api_factory=lambda tok: ReadOnlyApi(),
+        )

@@ -41,6 +41,26 @@ def resolve_hf_token(explicit_token: Optional[str] = None) -> str:
     return ""
 
 
+def _raise_hf_auth_error(exc: Exception, repo_id: str = "", action: str = "access Hugging Face Hub") -> None:
+    """Raise a clear PermissionError on 401/403 responses without leaking secret values."""
+    msg = str(exc)
+    lower = msg.lower()
+    if "403" in lower or "forbidden" in lower or "don't have the rights" in lower:
+        target = f" for '{repo_id}'" if repo_id else ""
+        raise PermissionError(
+            f"403 Forbidden while attempting to {action}{target}. "
+            "Your HF_TOKEN lacks repository write permission. Generate or update a Fine-grained token at "
+            "https://huggingface.co/settings/tokens with Write permission enabled under "
+            "'Repositories -> Write access to contents/settings of all repos under your personal namespace' "
+            "(or use a classic Write token), then re-run `python -m training.push_adapter_to_hf`."
+        ) from exc
+    if "401" in lower or "unauthorized" in lower or "invalid username or password" in lower:
+        raise PermissionError(
+            f"401 Unauthorized while attempting to {action}. Please verify that your HF_TOKEN is valid and active."
+        ) from exc
+    raise exc
+
+
 def push_adapter_to_hf(
     repo_id: Optional[str] = None,
     adapter_dir: Path | str = DEFAULT_ADAPTER_DIR,
@@ -48,14 +68,14 @@ def push_adapter_to_hf(
     metrics_json_path: Path | str = DEFAULT_METRICS_JSON,
     token: Optional[str] = None,
     private: bool = False,
+    api_factory: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Create/update a Hugging Face Hub model repo with the LoRA adapter and loss curve."""
-    from huggingface_hub import HfApi
-
     resolved_token = resolve_hf_token(token)
     if not resolved_token:
         raise RuntimeError(
-            "HF_TOKEN not found. Set HF_TOKEN in environment, .env, or .streamlit/secrets.toml."
+            "HF_TOKEN is missing. Set HF_TOKEN in your environment, .env, or .streamlit/secrets.toml "
+            "using a Fine-grained token with Write repository permissions before uploading."
         )
 
     adapter_path = Path(adapter_dir)
@@ -66,9 +86,20 @@ def push_adapter_to_hf(
     if not ((adapter_path / "adapter_model.safetensors").exists() or (adapter_path / "adapter_model.bin").exists()):
         raise FileNotFoundError(f"Adapter weight file missing in {adapter_path}")
 
-    api = HfApi(token=resolved_token)
-    user_info = api.whoami()
-    username = str(user_info.get("name") or "").strip()
+    if api_factory is not None:
+        api = api_factory(resolved_token)
+    else:
+        from huggingface_hub import HfApi
+
+        api = HfApi(token=resolved_token)
+
+    try:
+        user_info = api.whoami()
+    except Exception as exc:
+        _raise_hf_auth_error(exc, action="authenticate with Hugging Face Hub")
+        user_info = {}
+
+    username = str((user_info or {}).get("name") or "").strip()
     if not repo_id:
         if not username:
             raise RuntimeError("Could not determine authenticated Hugging Face username.")
@@ -77,44 +108,46 @@ def push_adapter_to_hf(
     try:
         api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
     except Exception as exc:
-        if "403" in str(exc) or "forbidden" in str(exc).lower():
-            raise PermissionError(
-                f"Hugging Face token does not have permission to create/write model '{repo_id}'. "
-                "Update your fine-grained HF_TOKEN on huggingface.co/settings/tokens to enable "
-                "'Write access to contents/settings of all repos under your personal namespace' "
-                "(or use a Write token), then re-run `python -m training.push_adapter_to_hf`."
-            ) from exc
-        raise
+        _raise_hf_auth_error(exc, repo_id=repo_id, action="create/access model repository")
 
-    api.upload_folder(
-        folder_path=str(adapter_path),
-        repo_id=repo_id,
-        repo_type="model",
-        commit_message="Upload ScholarSync AI Qwen2.5 LoRA adapter weights and config",
-    )
+    try:
+        api.upload_folder(
+            folder_path=str(adapter_path),
+            repo_id=repo_id,
+            repo_type="model",
+            commit_message="Upload ScholarSync AI Qwen2.5 LoRA adapter weights and config",
+        )
+    except Exception as exc:
+        _raise_hf_auth_error(exc, repo_id=repo_id, action="upload LoRA adapter folder")
 
     uploaded_extras: list[str] = []
     curve = Path(loss_curve_path)
     if curve.exists():
-        api.upload_file(
-            path_or_fileobj=str(curve),
-            path_in_repo="loss_curve.png",
-            repo_id=repo_id,
-            repo_type="model",
-            commit_message="Upload ScholarSync AI LoRA training/validation loss curve",
-        )
-        uploaded_extras.append("loss_curve.png")
+        try:
+            api.upload_file(
+                path_or_fileobj=str(curve),
+                path_in_repo="loss_curve.png",
+                repo_id=repo_id,
+                repo_type="model",
+                commit_message="Upload ScholarSync AI LoRA training/validation loss curve",
+            )
+            uploaded_extras.append("loss_curve.png")
+        except Exception as exc:
+            _raise_hf_auth_error(exc, repo_id=repo_id, action="upload loss_curve.png")
 
     metrics = Path(metrics_json_path)
     if metrics.exists():
-        api.upload_file(
-            path_or_fileobj=str(metrics),
-            path_in_repo="training_metrics.json",
-            repo_id=repo_id,
-            repo_type="model",
-            commit_message="Upload ScholarSync AI LoRA training metrics",
-        )
-        uploaded_extras.append("training_metrics.json")
+        try:
+            api.upload_file(
+                path_or_fileobj=str(metrics),
+                path_in_repo="training_metrics.json",
+                repo_id=repo_id,
+                repo_type="model",
+                commit_message="Upload ScholarSync AI LoRA training metrics",
+            )
+            uploaded_extras.append("training_metrics.json")
+        except Exception as exc:
+            _raise_hf_auth_error(exc, repo_id=repo_id, action="upload training_metrics.json")
 
     return {
         "success": True,

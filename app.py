@@ -74,16 +74,26 @@ def main() -> None:
     user_cfg = get_user_config(uid)
     db, vector_store = _get_user_storage(uid)
 
+    runtime_mode = st.session_state.get("runtime_llm_mode", "")
     runtime_model = st.session_state.get("runtime_local_model", "")
     runtime_local_files_only = st.session_state.get("runtime_local_files_only", None)
     runtime_require_adapter = st.session_state.get("runtime_require_adapter", None)
     runtime_enable_reranker = st.session_state.get("runtime_enable_reranker", None)
+    runtime_hf_token = st.session_state.get("runtime_hf_token", None)
+    runtime_hf_adapter_repo = st.session_state.get("runtime_hf_adapter_repo", None)
+    runtime_hf_model = st.session_state.get("runtime_hf_model", "")
+    runtime_hf_endpoint = st.session_state.get("runtime_hf_endpoint", None)
 
     llm_service = LLMService(
         config=user_cfg,
+        runtime_mode=runtime_mode or None,
         runtime_model=runtime_model or None,
         runtime_local_files_only=runtime_local_files_only,
         runtime_require_adapter=runtime_require_adapter,
+        runtime_hf_token=runtime_hf_token,
+        runtime_hf_adapter_repo=runtime_hf_adapter_repo,
+        runtime_hf_model=runtime_hf_model or None,
+        runtime_hf_endpoint=runtime_hf_endpoint,
     )
 
     retriever = SemanticRetriever(

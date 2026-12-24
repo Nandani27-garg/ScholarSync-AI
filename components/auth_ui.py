@@ -20,10 +20,15 @@ _WORKSPACE_SESSION_KEYS = (
     "last_gap_result",
     "last_gap_docs",
     "export_ready_report",
+    "runtime_llm_mode",
     "runtime_local_model",
     "runtime_local_files_only",
     "runtime_require_adapter",
     "runtime_enable_reranker",
+    "runtime_hf_token",
+    "runtime_hf_adapter_repo",
+    "runtime_hf_model",
+    "runtime_hf_endpoint",
     "ui_theme",
 )
 

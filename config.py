@@ -95,9 +95,9 @@ class AppConfig:
     models_dir: Path = BASE_DIR / "models"
     training_outputs_dir: Path = BASE_DIR / "training" / "outputs"
 
-    # Local Open-Source LLM & PEFT LoRA Settings (no runtime external API dependency)
-    llm_mode: str = "local"
-    llm_provider: str = "local"
+    # Hybrid LLM Settings (Local PEFT LoRA on PC + Cloud Fallback on Streamlit Community Cloud)
+    llm_mode: str = field(default_factory=lambda: _read_secret_or_env("LLM_MODE", default="auto").lower())
+    llm_provider: str = field(default_factory=lambda: _read_secret_or_env("LLM_PROVIDER", default="local").lower())
     local_llm_model: str = field(
         default_factory=lambda: _read_secret_or_env("LOCAL_LLM_MODEL", default="Qwen/Qwen2.5-0.5B-Instruct")
     )
@@ -107,6 +107,22 @@ class AppConfig:
     llm_metadata_extraction: bool = field(
         default_factory=lambda: _parse_bool_env("LLM_METADATA_EXTRACTION", default=False)
     )
+
+    # Cloud Lightweight Fallback (Hugging Face Inference API for 1GB RAM Streamlit Cloud)
+    hf_token: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN", "HF_API_TOKEN", default="")
+    )
+    hf_adapter_repo: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_ADAPTER_REPO", default="nandani27/scholarsync-qwen-lora")
+    )
+    hf_inference_model: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_INFERENCE_MODEL", default="Qwen/Qwen2.5-1.5B-Instruct")
+    )
+    hf_inference_endpoint: str = field(
+        default_factory=lambda: _read_secret_or_env("HF_INFERENCE_ENDPOINT", default="")
+    )
+    llm_max_retries: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_RETRIES", "3")))
+    llm_retry_base_delay: float = field(default_factory=lambda: float(os.getenv("LLM_RETRY_BASE_DELAY", "1.0")))
 
     # Embedding, Reranking & Vector Store Settings
     embedding_model: str = field(default_factory=lambda: os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2").strip())

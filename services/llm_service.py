@@ -1,18 +1,22 @@
-"""Local open-source LLM inference service using Transformers + PEFT LoRA adapters."""
+"""Hybrid LLM Service: Local Qwen + PEFT LoRA locally, Hugging Face Inference API fallback on Streamlit Cloud."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import logging
+import os
+import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
-from config import AppConfig, get_config
+from config import AppConfig, _read_secret_or_env, get_config
 
 logger = logging.getLogger(__name__)
 
+_TRANSIENT_ERROR_TYPES = {"rate_limit", "unavailable", "timeout"}
 _LOCAL_MODEL_CACHE: dict[tuple[str, str, bool, bool], tuple[Any, Any, bool, str]] = {}
 
 
@@ -25,12 +29,13 @@ class LLMResponse:
     error_type: str = ""
     error_message: str = ""
     adapter_applied: bool = False
+    fallback_used: bool = False
     device: str = "cpu"
     attempts: int = 1
 
 
 class BaseLLMProvider(Protocol):
-    """Protocol for modular LLM backends (LocalLoRA or unit-test Mock providers)."""
+    """Protocol for modular LLM backends (LocalLoRA, HuggingFaceCloud, Mock)."""
 
     def generate(
         self,
@@ -39,6 +44,51 @@ class BaseLLMProvider(Protocol):
         temperature: float = 0.2,
         max_tokens: int = 2048,
     ) -> LLMResponse: ...
+
+
+def _classify_api_error(exc: Exception) -> tuple[str, str]:
+    """Return a sanitized (error_type, user_friendly_message) without leaking secret tokens."""
+    msg = str(exc)
+    msg = re.sub(
+        r"(hf_[0-9A-Za-z]{10,}|AIza[0-9A-Za-z\-_]{10,}|sk-[0-9A-Za-z\-_]{10,})",
+        "[REDACTED]",
+        msg,
+    )
+    lower = msg.lower()
+    if (
+        "unauthorized" in lower
+        or "401" in lower
+        or "403" in lower
+        or "forbidden" in lower
+        or ("invalid" in lower and "token" in lower)
+    ):
+        return "invalid_key", "HF_TOKEN appears invalid or unauthorized. Verify HF_TOKEN in Streamlit st.secrets or Settings."
+    if "404" in lower or "not_found" in lower or "not found" in lower or "does not exist" in lower or "not supported" in lower:
+        return "model_not_found", f"Requested model or endpoint is unavailable ({msg[:180]})."
+    if "503" in lower or "unavailable" in lower or "loading" in lower or "502" in lower or "504" in lower or "500" in lower:
+        return "unavailable", "Hugging Face inference service is temporarily unavailable or warming up (503). Retrying."
+    if "429" in lower or "rate limit" in lower or "quota" in lower:
+        return "rate_limit", "Hugging Face inference rate limit reached (429). Retrying with backoff."
+    if "timeout" in lower or "timed out" in lower:
+        return "timeout", "Hugging Face inference request timed out. Retrying."
+    return "api_error", f"Cloud inference failed: {msg[:260]}"
+
+
+def detect_low_ram_or_cloud_env() -> bool:
+    """Detect constrained cloud environments (e.g. Streamlit Community Cloud 1 GB RAM, no GPU)."""
+    if os.getenv("STREAMLIT_SHARING_MODE") or os.getenv("STREAMLIT_CLOUD"):
+        return True
+    if os.getenv("HOME", "").startswith("/home/adminuser") or Path("/mount/src").exists():
+        return True
+    try:
+        import psutil
+
+        total_gb = psutil.virtual_memory().total / (1024**3)
+        if total_gb < 3.0:
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def adapter_is_present(adapter_dir: Path | str) -> bool:
@@ -104,7 +154,13 @@ class LocalLoRAProvider:
         return adapter_is_present(self.adapter_dir)
 
     def validate_setup(self) -> tuple[bool, str]:
-        """Validate that the local model and (if required) LoRA adapter can be loaded."""
+        """Validate that the local model, torch/peft deps, and optional adapter can load."""
+        if importlib.util.find_spec("torch") is None:
+            return (
+                False,
+                "PyTorch is not installed in this environment. Install local training/inference deps with "
+                "`pip install -r requirements-local.txt` or switch to Cloud Lightweight Fallback Mode.",
+            )
         if self.require_adapter and not self.has_adapter():
             return (
                 False,
@@ -112,6 +168,12 @@ class LocalLoRAProvider:
                 "Run `python -m training.train` to generate adapter weights.",
             )
         if self.apply_adapter and self.has_adapter():
+            if importlib.util.find_spec("peft") is None:
+                return (
+                    False,
+                    "PEFT is not installed in this lightweight environment. Install `requirements-local.txt` "
+                    "for local LoRA execution or use Cloud Lightweight Fallback Mode.",
+                )
             adapter_base = read_adapter_base_model(self.adapter_dir)
             if adapter_base and adapter_base != self.base_model:
                 return (
@@ -169,8 +231,6 @@ class LocalLoRAProvider:
 
         applied = False
         if adapter_ok:
-            if importlib.util.find_spec("peft") is None:
-                raise RuntimeError("PEFT library is not installed; cannot apply local LoRA adapter.")
             from peft import PeftModel
 
             model = PeftModel.from_pretrained(model, str(self.adapter_dir), is_trainable=False)
@@ -267,24 +327,189 @@ class LocalLoRAProvider:
             )
 
 
+class HuggingFaceInferenceProvider:
+    """
+    Cloud Lightweight Fallback using Hugging Face InferenceClient (low-RAM Streamlit Cloud safe).
+
+    Routes to a configured custom Inference Endpoint or fine-tuned target first, and gracefully
+    falls back to the base Hugging Face model (default ``Qwen/Qwen2.5-1.5B-Instruct``) if the
+    fine-tuned adapter endpoint isn't hosted/available yet.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "Qwen/Qwen2.5-1.5B-Instruct",
+        endpoint_url: str = "",
+        adapter_repo: str = "",
+        fallback_model: str = "Qwen/Qwen2.5-1.5B-Instruct",
+        max_retries: int = 3,
+        base_delay: float = 1.0,
+        timeout_sec: float = 60.0,
+        sleep_fn: Callable[[float], None] = time.sleep,
+        client_factory: Optional[Callable[[str, str], Any]] = None,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.model = (model or "Qwen/Qwen2.5-1.5B-Instruct").strip()
+        self.endpoint_url = (endpoint_url or "").strip()
+        self.adapter_repo = (adapter_repo or "").strip()
+        self.fallback_model = (fallback_model or "Qwen/Qwen2.5-1.5B-Instruct").strip()
+        self.max_retries = max(1, int(max_retries))
+        self.base_delay = max(0.0, float(base_delay))
+        self.timeout_sec = timeout_sec
+        self._sleep = sleep_fn
+        self._client_factory = client_factory
+
+    def _candidate_targets(self) -> list[str]:
+        targets: list[str] = []
+        primary = self.endpoint_url or self.model
+        if primary:
+            targets.append(primary)
+        if self.fallback_model and self.fallback_model not in targets:
+            targets.append(self.fallback_model)
+        return targets
+
+    def generate(
+        self,
+        prompt: str,
+        system_prompt: str = "",
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+    ) -> LLMResponse:
+        if not self.api_key and not self.endpoint_url:
+            return LLMResponse(
+                text="",
+                model=self.model,
+                provider="hf_cloud",
+                success=False,
+                error_type="missing_key",
+                error_message="HF_TOKEN is not configured for Cloud Lightweight Fallback Mode. Set HF_TOKEN in Streamlit st.secrets or Settings.",
+            )
+
+        messages = []
+        if system_prompt.strip():
+            messages.append({"role": "system", "content": system_prompt.strip()})
+        messages.append({"role": "user", "content": prompt.strip()})
+
+        targets = self._candidate_targets()
+        total_attempts = 0
+        last_err_type = "api_error"
+        last_err_msg = "Hugging Face Inference request failed."
+
+        for t_idx, target in enumerate(targets):
+            try:
+                if self._client_factory is not None:
+                    client = self._client_factory(target, self.api_key)
+                else:
+                    from huggingface_hub import InferenceClient
+
+                    client = InferenceClient(
+                        model=target,
+                        token=self.api_key or None,
+                        timeout=self.timeout_sec,
+                    )
+            except Exception as exc:
+                last_err_type, last_err_msg = _classify_api_error(exc)
+                continue
+
+            for attempt in range(self.max_retries):
+                total_attempts += 1
+                try:
+                    text = ""
+                    if hasattr(client, "chat_completion"):
+                        resp = client.chat_completion(
+                            messages=messages,
+                            max_tokens=min(int(max_tokens), 1024),
+                            temperature=max(0.01, float(temperature)),
+                        )
+                        choices = getattr(resp, "choices", None) or []
+                        if choices:
+                            msg_obj = getattr(choices[0], "message", None)
+                            text = (getattr(msg_obj, "content", None) or "").strip()
+                    if not text and hasattr(client, "text_generation"):
+                        full_prompt = f"{system_prompt}\n\n{prompt}".strip()
+                        text = str(
+                            client.text_generation(
+                                full_prompt,
+                                max_new_tokens=min(int(max_tokens), 1024),
+                                temperature=max(0.01, float(temperature)),
+                            )
+                        ).strip()
+                    if text:
+                        return LLMResponse(
+                            text=text,
+                            model=target,
+                            provider="hf_cloud",
+                            success=True,
+                            fallback_used=t_idx > 0,
+                            attempts=total_attempts,
+                            device="cloud_api",
+                        )
+                    last_err_type = "empty_response"
+                    last_err_msg = "Cloud inference returned an empty response."
+                    break
+                except Exception as exc:
+                    err_type, err_msg = _classify_api_error(exc)
+                    last_err_type = err_type
+                    last_err_msg = err_msg
+                    if err_type == "invalid_key":
+                        return LLMResponse(
+                            text="",
+                            model=target,
+                            provider="hf_cloud",
+                            success=False,
+                            error_type=err_type,
+                            error_message=err_msg,
+                            attempts=total_attempts,
+                            device="cloud_api",
+                        )
+                    if err_type not in _TRANSIENT_ERROR_TYPES:
+                        # e.g. 404 / unsupported endpoint -> gracefully fall back to base HF model
+                        break
+                    if attempt < self.max_retries - 1 and self.base_delay > 0:
+                        self._sleep(self.base_delay * (2**attempt))
+
+        return LLMResponse(
+            text="",
+            model=targets[-1] if targets else self.model,
+            provider="hf_cloud",
+            success=False,
+            error_type=last_err_type,
+            error_message=last_err_msg,
+            fallback_used=len(targets) > 1,
+            attempts=max(1, total_attempts),
+            device="cloud_api",
+        )
+
+
 class LLMService:
-    """Facade enforcing strictly local fine-tuned model execution without silent external fallbacks."""
+    """Facade for Hybrid execution: Local PEFT LoRA on PC + Hugging Face Cloud Fallback on Streamlit Cloud."""
 
     def __init__(
         self,
         config: Optional[AppConfig] = None,
         provider: Optional[BaseLLMProvider] = None,
+        runtime_mode: Optional[str] = None,
         runtime_model: Optional[str] = None,
         runtime_local_files_only: Optional[bool] = None,
         runtime_adapter_dir: Optional[Path | str] = None,
         runtime_require_adapter: Optional[bool] = None,
+        runtime_hf_token: Optional[str] = None,
+        runtime_hf_adapter_repo: Optional[str] = None,
+        runtime_hf_model: Optional[str] = None,
+        runtime_hf_endpoint: Optional[str] = None,
     ) -> None:
         self.config = config or get_config()
         self._custom_provider = provider
+        self.runtime_mode = runtime_mode
         self.runtime_model = runtime_model
         self.runtime_local_files_only = runtime_local_files_only
         self.runtime_adapter_dir = runtime_adapter_dir
         self.runtime_require_adapter = runtime_require_adapter
+        self.runtime_hf_token = runtime_hf_token
+        self.runtime_hf_adapter_repo = runtime_hf_adapter_repo
+        self.runtime_hf_model = runtime_hf_model
+        self.runtime_hf_endpoint = runtime_hf_endpoint
 
     def _effective_local_model(self) -> str:
         return (self.runtime_model or self.config.local_llm_model).strip() or "Qwen/Qwen2.5-0.5B-Instruct"
@@ -304,6 +529,55 @@ class LLMService:
             return bool(self.runtime_require_adapter)
         return bool(self.config.require_lora_adapter)
 
+    def _effective_hf_token(self) -> str:
+        if self.runtime_hf_token is not None and self.runtime_hf_token.strip():
+            return self.runtime_hf_token.strip()
+        if (self.config.hf_token or "").strip():
+            return self.config.hf_token.strip()
+        return _read_secret_or_env("HF_TOKEN", "HUGGINGFACEHUB_API_TOKEN", "HF_API_TOKEN", default="")
+
+    def _effective_hf_adapter_repo(self) -> str:
+        if self.runtime_hf_adapter_repo is not None and self.runtime_hf_adapter_repo.strip():
+            return self.runtime_hf_adapter_repo.strip()
+        if (self.config.hf_adapter_repo or "").strip():
+            return self.config.hf_adapter_repo.strip()
+        return _read_secret_or_env("HF_ADAPTER_REPO", default="nandani27/scholarsync-qwen-lora")
+
+    def _effective_hf_model(self) -> str:
+        return (self.runtime_hf_model or self.config.hf_inference_model).strip() or "Qwen/Qwen2.5-1.5B-Instruct"
+
+    def _effective_hf_endpoint(self) -> str:
+        return (
+            self.runtime_hf_endpoint if self.runtime_hf_endpoint is not None else self.config.hf_inference_endpoint
+        ).strip()
+
+    def resolve_active_mode(self) -> str:
+        """Resolve 'local', 'cloud', or 'custom' safely without OOMing Streamlit Cloud."""
+        if self._custom_provider is not None:
+            return "custom"
+
+        requested = (self.runtime_mode or self.config.llm_mode or "auto").strip().lower()
+        if requested in {"local", "cloud"}:
+            return requested
+
+        # Auto Hybrid detection:
+        # 1. Low-RAM cloud host or missing local torch/peft -> Cloud Lightweight Fallback
+        if detect_low_ram_or_cloud_env():
+            return "cloud"
+        if importlib.util.find_spec("torch") is None or importlib.util.find_spec("peft") is None:
+            return "cloud"
+
+        # 2. On local PC: prefer Local Fine-Tuned Mode if adapter or cached base weights exist
+        has_adapter = adapter_is_present(self._effective_adapter_dir())
+        has_cached_base = is_hf_model_cached(self._effective_local_model())
+        if has_adapter or has_cached_base:
+            return "local"
+
+        # 3. If local weights haven't been downloaded yet and HF_TOKEN is configured, use Cloud fallback
+        if self._effective_hf_token() or self._effective_hf_endpoint():
+            return "cloud"
+        return "local"
+
     def _build_local_provider(self) -> LocalLoRAProvider:
         return LocalLoRAProvider(
             base_model=self._effective_local_model(),
@@ -312,17 +586,39 @@ class LLMService:
             require_adapter=self._effective_require_adapter(),
         )
 
+    def _build_cloud_provider(self) -> HuggingFaceInferenceProvider:
+        return HuggingFaceInferenceProvider(
+            api_key=self._effective_hf_token(),
+            model=self._effective_hf_model(),
+            endpoint_url=self._effective_hf_endpoint(),
+            adapter_repo=self._effective_hf_adapter_repo(),
+            fallback_model="Qwen/Qwen2.5-1.5B-Instruct",
+            max_retries=self.config.llm_max_retries,
+            base_delay=self.config.llm_retry_base_delay,
+        )
+
     def is_configured(self) -> bool:
         if self._custom_provider is not None:
             return True
-        ok, _ = self._build_local_provider().validate_setup()
-        return ok
+        active = self.resolve_active_mode()
+        if active == "local":
+            ok, _ = self._build_local_provider().validate_setup()
+            return ok
+        return bool(self._effective_hf_token() or self._effective_hf_endpoint())
 
     def get_readiness_error(self) -> str:
         if self._custom_provider is not None:
             return ""
-        ok, err = self._build_local_provider().validate_setup()
-        return "" if ok else err
+        active = self.resolve_active_mode()
+        if active == "local":
+            ok, err = self._build_local_provider().validate_setup()
+            return "" if ok else err
+        if not (self._effective_hf_token() or self._effective_hf_endpoint()):
+            return (
+                "Cloud Lightweight Fallback Mode requires HF_TOKEN. "
+                "Add HF_TOKEN to Streamlit st.secrets or .env."
+            )
+        return ""
 
     def get_provider_info(self) -> dict[str, str]:
         if self._custom_provider is not None:
@@ -331,21 +627,38 @@ class LLMService:
                 "mode": "Custom Provider",
                 "model": "Custom Provider",
                 "adapter_dir": "",
+                "hf_adapter_repo": self._effective_hf_adapter_repo(),
                 "adapter_ready": "no",
                 "local_cached": "yes",
                 "configured": "yes",
             }
-        model_name = self._effective_local_model()
+        active = self.resolve_active_mode()
         adapter_dir = self._effective_adapter_dir()
         adapter_ok = adapter_is_present(adapter_dir)
+        hf_repo = self._effective_hf_adapter_repo()
+        if active == "cloud":
+            model_name = self._effective_hf_endpoint() or self._effective_hf_model()
+            return {
+                "provider": "hf_cloud",
+                "mode": "Cloud Lightweight Fallback Mode",
+                "model": model_name,
+                "adapter_dir": str(adapter_dir),
+                "hf_adapter_repo": hf_repo,
+                "adapter_ready": "yes" if adapter_ok else "no",
+                "local_cached": "yes" if is_hf_model_cached(self._effective_local_model()) else "no",
+                "configured": "yes" if self.is_configured() else "no",
+            }
+
+        model_name = self._effective_local_model()
         cached = is_hf_model_cached(model_name)
         ok, _ = self._build_local_provider().validate_setup()
-        mode_label = "Local PEFT LoRA" if adapter_ok else "Local Base Model (No Adapter)"
+        mode_label = "Local Fine-Tuned Mode (LoRA)" if adapter_ok else "Local Base Model Mode"
         return {
             "provider": "local_lora" if adapter_ok else "local_base",
             "mode": mode_label,
             "model": model_name,
             "adapter_dir": str(adapter_dir),
+            "hf_adapter_repo": hf_repo,
             "adapter_ready": "yes" if adapter_ok else "no",
             "local_cached": "yes" if cached else "no",
             "configured": "yes" if ok else "no",
@@ -365,7 +678,8 @@ class LLMService:
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
-        provider = self._build_local_provider()
+        active = self.resolve_active_mode()
+        provider = self._build_cloud_provider() if active == "cloud" else self._build_local_provider()
         return provider.generate(
             prompt=prompt,
             system_prompt=system_prompt,

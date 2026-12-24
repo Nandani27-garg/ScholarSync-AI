@@ -1,4 +1,4 @@
-"""Settings Page: Local Open-Source LLM, PEFT LoRA, Retrieval, OCR & Persistent Storage Diagnostics."""
+"""Settings Page: Hybrid Local LoRA & Cloud Fallback Configuration, OCR & Storage Diagnostics."""
 
 from __future__ import annotations
 
@@ -7,7 +7,12 @@ from typing import Any
 import streamlit as st
 
 from config import get_config
-from services.llm_service import adapter_is_present, is_hf_model_cached, read_adapter_base_model
+from services.llm_service import (
+    adapter_is_present,
+    detect_low_ram_or_cloud_env,
+    is_hf_model_cached,
+    read_adapter_base_model,
+)
 from training.train import detect_hardware_profile
 
 
@@ -21,38 +26,65 @@ def render(ctx: dict[str, Any]) -> None:
     cfg = ctx.get("config") or get_config()
     current_user = ctx.get("current_user") or {}
 
-    st.header("Settings & Local System Diagnostics")
+    st.header("Settings & Hybrid LLM Diagnostics")
     st.caption(
-        "Configure local open-source Qwen + PEFT LoRA inference, offline caching, "
-        "cross-encoder reranking, and persistent workspace diagnostics."
+        "Configure Local Open-Source Qwen + PEFT LoRA inference (offline capable) and Cloud Lightweight "
+        "Fallback Mode (Hugging Face Inference API for 1 GB RAM Streamlit Community Cloud)."
     )
 
     info = llm_service.get_provider_info()
     hw = detect_hardware_profile()
+    low_ram = detect_low_ram_or_cloud_env()
     adapter_ok = adapter_is_present(cfg.lora_adapter_dir)
     adapter_base = read_adapter_base_model(cfg.lora_adapter_dir) if adapter_ok else ""
+    hf_repo = info.get("hf_adapter_repo") or cfg.hf_adapter_repo
     readiness_err = llm_service.get_readiness_error() if hasattr(llm_service, "get_readiness_error") else ""
 
-    st.subheader("Local Open-Source LLM Engine")
+    st.subheader("Active Hybrid LLM Engine")
     s1, s2, s3 = st.columns(3)
-    s1.metric("Execution Engine", info.get("mode", "Local PEFT LoRA"))
-    s2.metric("Base Model", (info.get("model") or "N/A").split("/")[-1])
-    s3.metric("PEFT LoRA Adapter", "Loaded Locally" if adapter_ok else "Not Found Locally")
+    s1.metric("Resolved Execution Mode", info.get("mode", "Unknown"))
+    s2.metric("Active Model", (info.get("model") or "N/A").split("/")[-1])
+    s3.metric(
+        "Fine-Tuned LoRA Adapter",
+        "Loaded Locally" if adapter_ok else f"HF Hub ({hf_repo.split('/')[-1]})",
+    )
+    if hf_repo:
+        st.caption(f"Fine-Tuned Adapter Artifact: [`{hf_repo}`](https://huggingface.co/{hf_repo})")
 
     if readiness_err:
         st.error(readiness_err)
+    elif low_ram or info.get("provider") == "hf_cloud":
+        st.info(
+            "Cloud Lightweight Fallback Mode active: queries route via Hugging Face Inference API "
+            "(gracefully falling back to `Qwen/Qwen2.5-1.5B-Instruct` when no custom endpoint is hosted) "
+            "to keep Streamlit Cloud memory well under 1 GB RAM."
+        )
     elif adapter_ok:
         st.success(
-            f"Runtime question answering runs locally using `{info.get('model')}` with PEFT LoRA weights "
-            f"from `{cfg.lora_adapter_dir}` (adapter base: `{adapter_base or info.get('model')}`). No external LLM APIs are called."
-        )
-    else:
-        st.warning(
-            f"No trained LoRA adapter weights were found at `{cfg.lora_adapter_dir}`. "
-            "Run `python -m training.train` to fine-tune the adapter, or enable `Require LoRA Adapter` to block unadapted base-model inference."
+            f"Local Fine-Tuned Mode active using `{info.get('model')}` with PEFT LoRA weights from "
+            f"`{cfg.lora_adapter_dir}` (adapter base: `{adapter_base or info.get('model')}`)."
         )
 
-    with st.form("local_llm_settings_form"):
+    with st.form("hybrid_llm_settings_form"):
+        mode_choices = [
+            ("auto", "Auto (Hybrid: Local LoRA on PC / Cloud Fallback on Streamlit Cloud)"),
+            ("local", "Local Fine-Tuned Mode (Offline Open-Source Qwen + PEFT LoRA)"),
+            ("cloud", "Cloud Lightweight Fallback Mode (Hugging Face Inference API)"),
+        ]
+        mode_keys = [m[0] for m in mode_choices]
+        mode_labels = [m[1] for m in mode_choices]
+        cur_mode = (st.session_state.get("runtime_llm_mode") or cfg.llm_mode or "auto").lower()
+        if cur_mode not in mode_keys:
+            cur_mode = "auto"
+
+        selected_mode_label = st.selectbox(
+            "Execution Mode",
+            options=mode_labels,
+            index=mode_keys.index(cur_mode),
+        )
+        selected_mode = mode_keys[mode_labels.index(selected_mode_label)]
+
+        st.markdown("#### Local Open-Source Model Settings")
         local_model_options = [
             "Qwen/Qwen2.5-0.5B-Instruct",
             "Qwen/Qwen2.5-1.5B-Instruct",
@@ -65,7 +97,7 @@ def render(ctx: dict[str, Any]) -> None:
             "Local Base Model (Hugging Face Repo ID or Local Path)",
             options=local_model_options,
             index=local_model_options.index(cur_local_model),
-            help="Qwen2.5-0.5B-Instruct runs efficiently on CPU; Qwen2.5-1.5B-Instruct is recommended with CUDA GPUs.",
+            help="Qwen2.5-0.5B-Instruct runs cleanly on CPU; Qwen2.5-1.5B-Instruct is recommended with CUDA GPUs.",
         )
         custom_local_model = st.text_input(
             "Custom Local Model ID / Directory Override (optional)",
@@ -82,16 +114,14 @@ def render(ctx: dict[str, Any]) -> None:
                     if st.session_state.get("runtime_local_files_only") is not None
                     else cfg.local_files_only
                 ),
-                help="Disables network requests to Hugging Face Hub after initial model download.",
             )
             require_adapter = st.checkbox(
-                "Require Trained LoRA Adapter Weights",
+                "Require Trained LoRA Adapter Weights (Local Mode)",
                 value=bool(
                     st.session_state.get("runtime_require_adapter")
                     if st.session_state.get("runtime_require_adapter") is not None
                     else cfg.require_lora_adapter
                 ),
-                help="Refuse fallback to unadapted base model weights if adapter_model.safetensors is missing.",
             )
         with c2:
             enable_reranker = st.checkbox(
@@ -101,7 +131,6 @@ def render(ctx: dict[str, Any]) -> None:
                     if st.session_state.get("runtime_enable_reranker") is not None
                     else cfg.enable_reranker
                 ),
-                help="Second-stage reranker on top of Hybrid BM25 + ChromaDB RRF results (requires ~90 MB cached model).",
             )
             default_top_k = st.slider(
                 "Default Top-K Retrieval Chunks",
@@ -110,14 +139,46 @@ def render(ctx: dict[str, Any]) -> None:
                 value=int(db.get_setting("default_top_k", cfg.default_top_k)),
             )
 
+        st.markdown("#### Cloud Lightweight Fallback (Streamlit Community Cloud Safe)")
+        if cfg.hf_token and not st.session_state.get("runtime_hf_token"):
+            st.caption("HF_TOKEN detected automatically from st.secrets / environment (no manual re-entry needed).")
+        hf_token_input = st.text_input(
+            "Hugging Face API Token (HF_TOKEN — optional session override)",
+            value=st.session_state.get("runtime_hf_token", "") or "",
+            type="password",
+            placeholder="Leave blank to use HF_TOKEN from st.secrets or .env",
+        )
+        hf_adapter_repo_input = st.text_input(
+            "Fine-Tuned HF Adapter Repo ID",
+            value=st.session_state.get("runtime_hf_adapter_repo") or cfg.hf_adapter_repo,
+            placeholder="nandani27/scholarsync-qwen-lora",
+        )
+        hf_model_input = st.text_input(
+            "Cloud Base / Fallback Inference Model",
+            value=st.session_state.get("runtime_hf_model") or cfg.hf_inference_model,
+        )
+        hf_endpoint_input = st.text_input(
+            "Custom Inference Endpoint URL (optional)",
+            value=st.session_state.get("runtime_hf_endpoint") or cfg.hf_inference_endpoint,
+            placeholder="https://...",
+        )
+
         if st.form_submit_button("Save Settings", type="primary"):
             chosen_local = custom_local_model.strip() or selected_local_model
+            st.session_state["runtime_llm_mode"] = selected_mode
             st.session_state["runtime_local_model"] = chosen_local
             st.session_state["runtime_local_files_only"] = offline_only
             st.session_state["runtime_require_adapter"] = require_adapter
             st.session_state["runtime_enable_reranker"] = enable_reranker
+            if hf_token_input.strip():
+                st.session_state["runtime_hf_token"] = hf_token_input.strip()
+            else:
+                st.session_state.pop("runtime_hf_token", None)
+            st.session_state["runtime_hf_adapter_repo"] = hf_adapter_repo_input.strip() or cfg.hf_adapter_repo
+            st.session_state["runtime_hf_model"] = hf_model_input.strip() or cfg.hf_inference_model
+            st.session_state["runtime_hf_endpoint"] = hf_endpoint_input.strip()
             db.set_setting("default_top_k", default_top_k)
-            st.success("Local LLM and retrieval settings saved.")
+            st.success("Hybrid LLM and retrieval settings saved.")
             st.rerun()
 
     st.divider()
@@ -125,7 +186,8 @@ def render(ctx: dict[str, Any]) -> None:
     d1, d2 = st.columns(2)
     with d1:
         st.markdown(f"**Training / Hardware Profile:** `{hw['mode']}` ({hw['device_name']})")
-        st.markdown(f"**LoRA Adapter Directory:** `{cfg.lora_adapter_dir}` (`{'Present' if adapter_ok else 'Missing'}`)")
+        st.markdown(f"**Local LoRA Adapter Directory:** `{cfg.lora_adapter_dir}` (`{'Present' if adapter_ok else 'Missing'}`)")
+        st.markdown(f"**HF Fine-Tuned Adapter Repo:** [`{hf_repo}`](https://huggingface.co/{hf_repo})")
         st.markdown(
             f"**Base Model Cache:** `{cfg.local_llm_model}` "
             f"(`{'Cached Locally' if is_hf_model_cached(cfg.local_llm_model) else 'Not Downloaded'}`)"
@@ -134,7 +196,6 @@ def render(ctx: dict[str, Any]) -> None:
             f"**Embedding Model:** `{cfg.embedding_model}` "
             f"(Cached: `{is_hf_model_cached('sentence-transformers/' + cfg.embedding_model)}`)"
         )
-        st.markdown(f"**Chunk Size / Overlap:** `{cfg.chunk_size}` chars / `{cfg.chunk_overlap}` chars")
     with d2:
         if current_user:
             st.markdown(f"**Workspace User:** `{current_user.get('email', '')}` (`user_{current_user.get('user_id', '')}`)")
@@ -148,10 +209,10 @@ def render(ctx: dict[str, Any]) -> None:
         )
 
     st.info(
-        "Persistence & Hosting Notice: On local PCs or mounted Docker/Hugging Face Spaces volumes "
-        "(configured via `SCHOLARSYNC_DATA_DIR`), SQLite databases, uploaded PDFs, and ChromaDB persist across restarts. "
-        "On ephemeral platforms like Streamlit Community Cloud (1 GB RAM, no persistent disk), local files reset on container restart "
-        "and local Qwen weights require >= 4 GB RAM."
+        "Storage & Deployment Note: On local PCs or mounted persistent volumes (`SCHOLARSYNC_DATA_DIR`), "
+        "SQLite databases, uploaded PDFs, and ChromaDB persist across restarts. On Streamlit Community Cloud, "
+        "local container disk is ephemeral (resets on app reboot/redeploy), and Cloud Fallback Mode uses `HF_TOKEN` "
+        "in `st.secrets` to stay within the 1 GB RAM container limit."
     )
 
     st.divider()

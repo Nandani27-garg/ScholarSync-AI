@@ -121,13 +121,17 @@ def render_sidebar(
         st.caption("System Status")
         info = llm_info or {}
         model_label = info.get("model", "")
+        provider = info.get("provider", "")
         if llm_configured:
-            badge_txt = "Local LoRA Ready" if info.get("adapter_ready") == "yes" else "Local LLM Ready"
-            st.success(badge_txt)
+            if provider == "hf_cloud":
+                st.success("Cloud Fallback Ready")
+            else:
+                badge_txt = "Local LoRA Ready" if info.get("adapter_ready") == "yes" else "Local LLM Ready"
+                st.success(badge_txt)
             if model_label:
                 st.caption(f"Model: `{model_label}`")
         else:
-            st.warning("Local Model Setup Required (see Settings)")
+            st.warning("LLM Setup Required (see Settings)")
 
         if tesseract_available:
             st.info("OCR Engine: Tesseract ready")
